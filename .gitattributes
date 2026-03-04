@@ -1,0 +1,42 @@
+# Normalize line endings to LF for all text files in this repo.
+* text=auto eol=lf
+
+# --- Explicit text files ---
+*.md        text eol=lf
+*.json      text eol=lf
+*.yaml      text eol=lf
+*.yml       text eol=lf
+*.sh        text eol=lf
+*.py        text eol=lf
+*.ts        text eol=lf
+*.tsx       text eol=lf
+*.js        text eol=lf
+*.jsx       text eol=lf
+*.css       text eol=lf
+*.html      text eol=lf
+*.env       text eol=lf
+*.env.*     text eol=lf
+
+# --- Windows scripts (keep CRLF when checked out on Windows) ---
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+*.ps1       text eol=crlf
+
+# --- Binary — never diff/merge ---
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.gif       binary
+*.ico       binary
+*.woff      binary
+*.woff2     binary
+*.ttf       binary
+*.otf       binary
+*.zip       binary
+*.tar.gz    binary
+
+# --- GitHub Linguist hints ---
+*.md        linguist-documentation=true
+*.json      linguist-language=JSON
+docs/**     linguist-documentation=true
+specs/**    linguist-documentation=true

@@ -1,0 +1,23 @@
+{
+  "$schema": "../event-envelope-0.1.schema.json",
+  "ver": "0.1",
+  "event_id": "e5f6a7b8-0005-4000-8000-445566778899",
+  "ts": "2026-03-02T10:00:05.800Z",
+  "stream_id": "stream-voice-001",
+  "session_id": "sess-20260302-abc",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "type": "hud.caption",
+  "source": "nautilus-v2",
+  "seq": 5,
+  "links": ["c3d4e5f6-0003-4000-8000-223344556677"],
+  "payload": {
+    "text": "今日の東京の天気は晴れ、気温は 15 度の見込みです。",
+    "display_ms": 4000,
+    "position": "bottom-center",
+    "style": {
+      "font_size": 18,
+      "background": "rgba(0,0,0,0.6)",
+      "color": "#ffffff"
+    }
+  }
+}

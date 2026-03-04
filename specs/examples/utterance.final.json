@@ -1,0 +1,26 @@
+{
+  "$schema": "../event-envelope-0.1.schema.json",
+  "ver": "0.1",
+  "event_id": "a1b2c3d4-0001-4000-8000-aabbccddeeff",
+  "ts": "2026-03-02T10:00:01.123Z",
+  "stream_id": "stream-voice-001",
+  "session_id": "sess-20260302-abc",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "type": "utterance.final",
+  "source": "lab-lounge",
+  "seq": 1,
+  "links": [],
+  "payload": {
+    "text": "今日の天気を教えて",
+    "confidence": 0.97,
+    "lang": "ja-JP",
+    "duration_ms": 1400,
+    "words": [
+      { "word": "今日", "start_ms": 0,   "end_ms": 350 },
+      { "word": "の",   "start_ms": 350, "end_ms": 420 },
+      { "word": "天気", "start_ms": 420, "end_ms": 820 },
+      { "word": "を",   "start_ms": 820, "end_ms": 880 },
+      { "word": "教えて","start_ms": 880, "end_ms": 1400 }
+    ]
+  }
+}

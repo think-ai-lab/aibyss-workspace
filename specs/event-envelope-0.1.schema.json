@@ -1,0 +1,80 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://aibyss.dev/specs/event-envelope/0.1/schema.json",
+  "title": "A.I.byss Event Envelope v0.1",
+  "description": "すべてのサービス間イベントが従う共通エンベロープ。",
+  "type": "object",
+  "required": [
+    "ver",
+    "event_id",
+    "ts",
+    "stream_id",
+    "session_id",
+    "trace_id",
+    "type",
+    "source",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ver": {
+      "type": "string",
+      "const": "0.1",
+      "description": "エンベロープスキーマのバージョン。"
+    },
+    "event_id": {
+      "description": "イベントの一意識別子。UUID (v4/v7) または ULID。",
+      "oneOf": [
+        { "type": "string", "format": "uuid" },
+        { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$" }
+      ]
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time",
+      "description": "イベント発生時刻 (ISO 8601 / UTC)。"
+    },
+    "stream_id": {
+      "type": "string",
+      "description": "イベントが属するストリームの識別子。例: 音声ストリームID。"
+    },
+    "session_id": {
+      "type": "string",
+      "description": "ユーザーセッションの識別子。"
+    },
+    "trace_id": {
+      "type": "string",
+      "description": "分散トレーシング用の識別子 (W3C Trace Context 推奨)。"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)+$",
+      "description": "イベント種別。<domain>.<action> の形式。例: utterance.final"
+    },
+    "source": {
+      "type": "string",
+      "description": "送信元サービスの識別子。例: nautilus-v2"
+    },
+    "payload": {
+      "type": "object",
+      "description": "イベント固有のデータ。type ごとにスキーマが異なる。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "[推奨] 同一 stream_id 内での順序番号。"
+    },
+    "links": {
+      "type": "array",
+      "description": "[推奨] 関連イベントの event_id リスト。因果関係の追跡に使う。",
+      "items": {
+        "description": "関連イベントの event_id。UUID (v4/v7) または ULID。",
+        "oneOf": [
+          { "type": "string", "format": "uuid" },
+          { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$" }
+        ]
+      },
+      "uniqueItems": true
+    }
+  }
+}
