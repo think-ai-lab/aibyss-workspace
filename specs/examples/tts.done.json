@@ -12,6 +12,7 @@
   "links": ["b2c3d4e5-0002-4000-8000-112233445566"],
   "payload": {
     "text": "今日の東京の天気は晴れ、気温は 15 度の見込みです。",
+    "speaker": "reimu",
     "voice": "ja-JP-NanamiNeural",
     "audio_url": "s3://aibyss-raw/audio/sess-20260302-abc/tts-0003.opus",
     "duration_ms": 2300,

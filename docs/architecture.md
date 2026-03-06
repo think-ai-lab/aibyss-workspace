@@ -148,13 +148,13 @@ v0.1 スキーマの要点：
 | ------- | ------------ | ------------------------------- |
 | 非同期イベント | ストリーム状態遷移・通知 | Event Bus（上記スキーマ）               |
 | 同期 API  | 設定取得・管理操作    | REST（OpenAPI 仕様は各リポ `docs/` 以下） |
-| バルク転送   | 音声ファイル・実験データ | オブジェクトストレージ直接（S3 / MinIO 予定）    |
+| バルク転送   | 音声ファイル・実験データ | オブジェクトストレージ直接（S3 / MinIO 予定―開発環境は MinIO を Docker で起動）    |
 
 ---
 
 ## 6. 未決事項 (TBD)
 
-* Event Bus 実装の確定（Redis Streams vs NATS vs その他）
+* Event Bus 実装の確定（Redis Streams vs NATS vs その他）― 確定後は Docker Compose で起動（詳細は `design/system.md` § 5.6）
 * 認証・認可の境界設計
 * マルチテナント / セッション分離の方針
 * Coral Chronicle RAW の保持期間ポリシー

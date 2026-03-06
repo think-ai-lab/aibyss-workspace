@@ -208,6 +208,8 @@ Coral Chronicle の過去複数回の NOTE を横断検索し、成功パター�
 
 ## 7. 設定値・環境変数（案）
 
+**非機密設定**（リポジトリへのコミット可）:
+
 ```
 V2_PLATFORM=youtube                 # 接続プラットフォーム
 V2_COMMENT_CONTEXT_WINDOW_MS=15000  # 文脈リンク ±ms
@@ -219,15 +221,27 @@ C2_API_URL=http://localhost:8100
 V2_HUD_PORT=3200
 ```
 
+**機密情報**（`.env` に記載・コミット禁止）:
+
+```
+V2_PLATFORM_API_KEY=...            # YouTube / Twitch API 認証キー
+V2_PLATFORM_CLIENT_SECRET=...      # OAuth クライアントシークレット（OAuth 利用時）
+OPENAI_API_KEY=sk-...              # Embedding API 認証（text-embedding-3-small 等）
+C2_API_KEY=...                     # Coral Chronicle REST API 認証トークン（TBD）
+```
+
+> **実行環境**: HUD フロントエンド（Node.js 系）は `pnpm install` でプロジェクトローカルにパッケージ管理し、グローバルインストール禁止。Embedding 等の Python 処理が発生する場合は `uv` + `.venv` で管理する。Event Bus や外部 DB は Docker Compose で起動する（`system.md` § 5.6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
+
 ---
 
 ## 8. 未決事項 (TBD)
 
-- HUD フロントエンドの技術選定（OBS WebSocket / Electron / ブラウザ単体）
+- HUD フロントエンドの技術選定（OBS WebSocket / Electron / ブラウザ単体）― いずれも `pnpm` でローカル管理（`system.md` § 5.6）
 - プラットフォーム API の対応範囲（YouTube のみか Twitch 等も）
 - Fast Lane のネガティブ検出モデル（ルールベース vs 軽量 ML）
 - Deep Lane のクラスタリングアルゴリズムの選定（KMeans / HDBSCAN）
-- シーン境界の自動検出ロジック（話題変化の閾値）
+- シーン境界の自動検出ロジック（話題変化の閘値）
 - 配信後コメント回収のトリガータイミング
 - `author_id` 匿名化のソルト管理（Nautilus V2 内に留める設計の詳細）
 - チャット UI の対話エンジン（LLM 直呼び vs Lab Lounge 経由）
+- Event Bus 接続先の確定― 最終選定後は Docker Compose で起動（`system.md` § 5.6）

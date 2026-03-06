@@ -100,6 +100,11 @@ Note {
 }
 ```
 
+**NOTE 上書きルール**:
+- `created_by = "human"` の NOTE は Deriver・外部サービスが更新・削除してはならない（人手編集を保護）。
+- `created_by = "auto"` または `"<service-id>"` の NOTE は再生成・上書きの対象としてよい。
+- `POST /notes` で既存 NOTE を更新する場合、`created_by = "human"` であれば `409 Conflict` を返す（詳細は §4 REST API 参照 **TBD**）。
+
 ### 3.3 `comment.ingested` payload の詳細
 
 `context_refs` が Coral Chronicle の検索品質を決める重要フィールド。
@@ -114,9 +119,12 @@ Note {
     "message_text": "これ面白い！",
     "engagement": {
       "likes": 0,
-      "super_chat_jpy": 0
+      "amount_jpy": 0               // スーパーチャット等の金額（platform 共通フィールド）
     },
     "stream_offset_ms": 124500,     // 配信開始からの相対ミリ秒
+    "platform_meta": {              // 任意: プラットフォーム固有情報（YouTube 例）
+      "super_chat_type": null       // 例: "super_chat" | "super_sticker" | null
+    },
     "context_refs": {
       "utterance_id": "<event_id>", // ±15 秒以内の utterance.final
       "scene_id": null,             // 将来: シーン境界
@@ -138,7 +146,7 @@ Note {
 
 | Method | Path | 役割 | 呼び出し元 |
 |--------|------|------|-----------|
-| `POST` | `/events` | RAW イベント追記 | Lab Lounge, Nautilus V2 |
+| `POST` | `/events` | RAW イベント追記（補助入口: デバッグ/リプレイ/インポート） | 任意（正規経路は Event Bus） |
 | `POST` | `/notes` | NOTE 作成・更新 | Nautilus V2, Derivers |
 | `GET` | `/retrieve` | 意味検索（RAG 用） | Lab Lounge |
 | `GET` | `/timeline` | 時系列抽出 | Nautilus V2 |
@@ -146,7 +154,7 @@ Note {
 | `GET` | `/notes/:note_id` | 単一 NOTE 取得 | Nautilus V2 |
 
 ### 4.2 `POST /events`
-
+> **補助入口**。通常のイベント永続化は Event Bus 経由（L2/V2 が publish → C2 が subscribe して RAW append）で行う。本エンドポイントはデバッグ・リプレイ・インポート・ Bus 未使用時の疏通確認が目的であり、内部では Bus consumer と同じ `append_event()` を呼び出す。冪等性は `event_id` による重複排除で保護されるため、Bus 経由と共存しても二重計上は発生しない。
 ```
 Request:
   Content-Type: application/json
@@ -230,6 +238,7 @@ RAW に積まれたイベントを元に、NOTE や Index を非同期に生成�
 **設計原則**:
 - Derivers は RAW を読み取るだけで、RAW を更新・削除しない（一方向）。
 - Deriver の出力（NOTE/Index）はいつでも RAW から再生成できる。
+- `created_by = "human"` の NOTE は上書き・削除禁止。`created_by = "auto"` のみ再生成対象とする（§3.2 参照）。
 - 実行タイミング: **TBD**（ingest ごとにトリガー vs 定期バッチ vs 手動）。
 
 ---
@@ -242,11 +251,13 @@ RAW に積まれたイベントを元に、NOTE や Index を非同期に生成�
 | ベクトル検索 | SQLite-vec / Chroma / Qdrant | RAG 用意味検索 |
 | 時系列検索 | (stream_id, ts) 複合インデックス | timeline API |
 
-> 初期実装は SQLite + SQLite-vec で始め、スケールで置き換える。
+> 初期実装は SQLite + SQLite-vec で始め、スケールで置き換える。SQLite / SQLite-vec 以外のバックエンド（Meilisearch / Chroma / Qdrant 等）は **Docker Compose で起動し、ローカルへの直接インストール禁止**（`system.md` § 5.6）。
 
 ---
 
 ## 7. 設定値・環境変数（案）
+
+**非機密設定**（リポジトリへのコミット可）:
 
 ```
 C2_DB_PATH=./data/c2.db            # SQLite ファイルパス（初期）
@@ -259,12 +270,23 @@ C2_RETRIEVE_TIMEOUT_MS=600
 C2_API_PORT=8100
 ```
 
+**機密情報**（`.env` に記載・コミット禁止）:
+
+```
+OPENAI_API_KEY=sk-...              # Embedding API 認証（text-embedding-3-small 等）
+C2_API_KEY=...                     # REST API 認証トークン（TBD: サービス間通信用）
+MINIO_ROOT_USER=minioadmin         # MinIO 管理者ユーザー（開発用）
+MINIO_ROOT_PASSWORD=...            # MinIO 管理者パスワード（開発用）
+```
+
+> **実行環境**: 本サービスの Python ビルドは `uv sync` + `.venv` で管理する。外部インフラ（Event Bus / DB / 検索エンジン）は Docker Compose で起動する（`system.md` § 5.6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
+
 ---
 
 ## 8. 未決事項 (TBD)
 
-- DB 本番実装の選定（PostgreSQL / SQLite / DuckDB 等）
-- ベクトル DB の選定（SQLite-vec / Chroma / Qdrant）
+- DB 本番実装の選定（PostgreSQL / SQLite / DuckDB 等）― SQLite 以外は Docker Compose で管理（`system.md` § 5.6）
+- ベクトル DB の選定（SQLite-vec / Chroma / Qdrant）― SQLite-vec 以外は Docker Compose で管理（`system.md` § 5.6）
 - Derivers の実行タイミング戦略（ingest トリガー vs バッチ）
 - NOTE の自動生成トリガー条件
 - `author_id` の匿名化アルゴリズムとソルト管理

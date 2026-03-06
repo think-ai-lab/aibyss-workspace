@@ -12,10 +12,12 @@
   "links": ["a1b2c3d4-0001-4000-8000-aabbccddeeff"],
   "payload": {
     "text": "今日の東京の天気は晴れ、気温は 15 度の見込みです。",
+    "speaker": "reimu",
     "model": "gpt-4o-mini",
     "input_tokens": 42,
     "output_tokens": 28,
     "latency_ms": 980,
-    "finish_reason": "stop"
+    "finish_reason": "stop",
+    "rag_used": false
   }
 }

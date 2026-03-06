@@ -24,6 +24,8 @@
 全サービス間の状態伝播は Event Bus 経由のイベントで行う。
 スキーマは [`../../specs/event-envelope-0.1.schema.json`](../../specs/event-envelope-0.1.schema.json) に準拠。
 
+**イベントの永続化経路（正規ルート）**: Lab Lounge / Nautilus V2 が Event Bus に publish し、Coral Chronicle が subscriber として受信して内部の `append_event()` で RAW store に append する。Coral Chronicle はイベントを「受け取る側」であり、L2/V2 が直接 Coral Chronicle を呼び出す必要はない。
+
 **イベント発行元・購読先 マトリクス**
 
 | イベント type | 発行元 | 購読先 | 備考 |
@@ -39,10 +41,12 @@
 
 ### 2.2 同期 REST（Coral Chronicle 提供 API）
 
-Lab Lounge・Nautilus V2 が Coral Chronicle に同期問い合わせする最小 API セット。
+Coral Chronicle が提供する同期 API。**通常運用では L2/V2 が能動的に呼び出すのは GET 系（検索・取得）と `POST /notes` のみ**。`POST /events` はデバッグ・リプレイ・インポートなどのための補助入口であり、正規の永続化経路は §2.1 の Event Bus 経由となる。
+
+> **Bus=状態伝播＋永続化、REST=問い合わせ／管理＋任意インポート** という役割分担を維持する。Bus と REST はどちらも内部で同じ `append_event()` を呼ぶため、二重計上は発生しない（`event_id` による重複排除で保護される）。
 
 ```
-POST /events                          ← RAW イベント追記（Lab Lounge / Nautilus V2 共通）
+POST /events                          ← RAW イベント追記（補助入口: デバッグ/リプレイ/インポート用）
 POST /notes                           ← NOTE 作成・更新（Nautilus V2 が分析結果を書き戻す）
 
 GET  /retrieve?q=<query>&budget_ms=<n>  ← 意味検索（Lab Lounge の RAG 用）
@@ -205,6 +209,7 @@ Nautilus V2 がプラットフォームからコメントを取り込んだ際�
     "message_text": "これ面白い！",
     "engagement": { "likes": 0, "amount_jpy": 0 },
     "stream_offset_ms": 124500,          // 配信開始からの相対時刻
+    "platform_meta": null,               // 任意: プラットフォーム固有情報（詳細は coral-chronicle.md §3.3）
     "context_refs": {
       "utterance_id": "<直近 utterance.final の event_id>",
       "scene_id": null,                  // シーン境界（将来）
@@ -260,13 +265,57 @@ Nautilus V2 がプラットフォームからコメントを取り込んだ際�
 - Event Envelope スキーマは `ver` フィールドで管理。v0.x は breaking changes あり、v1.0 以降は後方互換維持予定。
 - 各 payload の型定義は本ドキュメントが正とし、スキーマ (`specs/`) と同期を保つ。
 
+### 5.6 実行環境・コンテナ方針
+
+PC ローカル環境への直接インストールを防ぎ、環境の再現性と汚染防止を保証するための基本方針。
+
+| コンポーネント | 方針 |
+|--------------|------|
+| **インフラ全般**（Event Bus / DB / 全文検索 / オブジェクトストレージ） | **Docker Compose で起動必須**。ローカルへの直接インストール禁止 |
+| **Python サービス**（Coral Chronicle / Lab Lounge） | **`uv` + `.venv` 必須**。`uv sync` でロック済み環境を再現。グローバル `pip install` 禁止 |
+| **Node.js / フロントエンド**（Nautilus V2 HUD） | **`pnpm` 利用**。グローバルインストール禁止（`pnpm install` でプロジェクトローカルに管理） |
+| **STT / TTS / VAD**（マイク・音声デバイス依存） | ハードウェアアクセスが必要なため **例外としてローカル実行を許容**。ただし Python パッケージは `.venv` 内に閉じる |
+
+**Docker Compose 管理対象（初期構成の目安）：**
+
+| サービス | 用途 | 備考 |
+|---------|------|------|
+| Redis Streams または NATS | Event Bus | 選定 TBD |
+| Meilisearch | 全文検索（SQLite FTS5 から移行時） | 初期は不要 |
+| Chroma / Qdrant | ベクトル DB（SQLite-vec から移行時） | 初期は不要 |
+| MinIO | オブジェクトストレージ（S3 互換・開発用） | 音声ファイル保存 |
+
+SQLite / SQLite-vec はアプリ内に組み込まれるライブラリ＋ローカルファイルであり、「OS へ DB サーバを直接インストールする」行為には該当しないため v0.1 では許容する。一方、PostgreSQL・Meilisearch・Qdrant・Redis・NATS・MinIO など独立したサーバプロセスを必要とする外部サービスは **Docker Compose で起動必須**（OS への直接インストール禁止）。スケール対応で SQLite 以外のバックエンドへ移行する際は `docker-compose.yml` にサービスを追加する。
+
+### 5.7 シークレット管理 / `.env` ファイル運用
+
+API キーなどの機密情報をリポジトリに混入させないための共通ルール。
+
+| ルール | 内容 |
+|--------|------|
+| **`.env` ファイルで管理** | API キー・パスワード・トークン類はすべて `.env` に記載する |
+| **`.gitignore` に追加必須** | `.env` は各リポジトリの `.gitignore` に含め、コミット禁止 |
+| **`.env.example` を必ず用意** | 必要なキー名の一覧を空値またはプレースホルダで記載し、リポジトリに含める |
+| **Docker Compose との連携** | `docker-compose.yml` には平文で値を書かず、`env_file: .env` 経由で参照する |
+| **サービス間通信の認証情報** | Lab Lounge / Nautilus V2 が Coral Chronicle REST API を呼ぶ際の API キーも `.env` で管理する |
+
+**機密に該当する変数の例（各サービス § 7 も参照）：**
+
+| 変数名（例） | 用途 |
+|-------------|------|
+| `OPENAI_API_KEY` | LLM / Embedding API 認証 |
+| `ANTHROPIC_API_KEY` | LLM API 認証（フォールバック時） |
+| `V2_PLATFORM_API_KEY` | YouTube / Twitch API 認証 |
+| `C2_API_KEY` | Coral Chronicle REST API の認証トークン（TBD） |
+| `MINIO_ROOT_PASSWORD` | MinIO 管理者パスワード（開発用） |
+
 ---
 
 ## 6. 未決事項 (TBD)
 
-- Event Bus 実装の確定（Redis Streams / NATS / その他）
-- Coral Chronicle の同期 REST API フレームワーク・ DB 選定
+- Event Bus 実装の確定（Redis Streams / NATS / その他）― 確定後は Docker Compose に追加（§ 5.6）
+- Coral Chronicle の同期 REST API フレームワーク・ DB 選定― SQLite-vec 以外の外部 DB は Docker Compose で管理（§ 5.6）
 - Lab Lounge の LLM ルーター実装（LangGraph or custom）
 - Nautilus V2 の HUD フロントエンド技術選定（OBS WebSocket v5 / Electron / Web 等）
-- 音声ストレージのバケット構造・アクセス制御
+- 音声ストレージのバケット構造・アクセス制御― 開発環境は MinIO（Docker Compose）で代替（§ 5.6）
 - 3 AITuber の識別子仕様（`speaker` フィールドの値一覧）

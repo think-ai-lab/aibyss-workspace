@@ -6,7 +6,7 @@
 
 ## 1. 責務の要約
 
-**Lab Lounge は「会話ランタイム」**。AITuber との会話を低レイテンシ・フォールバック重視で成立させる。LLM は外部 API を使い、それ以外（VAD/STT/TTS/Embedding）はできる限りローカルで実行する。
+**Lab Lounge は「会話ランタイム」**。AITuber との会話を低レイテンシ・フォールバック重視で成立させる。LLM は外部 API を使い、それ以外（VAD/STT/TTS）はできるかぎりローカルで実行する。
 
 **やらないこと**: 長期記憶の整理・統計・レポート生成。これらは Coral Chronicle / Nautilus V2 が担う。
 
@@ -76,6 +76,7 @@
 | 出力 | テキスト・信頼度・単語タイムスタンプ |
 | 発行イベント | `utterance.final` |
 | フォールバック | 失敗時はターン継続（空の utterance としてスキップ） |
+| 実行環境 | マイク依存のためローカル実行を許容（例外―`system.md` § 5.6）。Python パッケージは `.venv` 内に閉じる |
 
 ### 3.3 ルーター（AITuber 担当決定）
 
@@ -99,11 +100,14 @@
 
 **RAG フロー：**
 ```
-1. utterance を embedding 化（ローカル）
-2. Coral Chronicle retrieve API に問い合わせ（タイムアウト: 600 ms）
-   └─ タイムアウト → RAG スキップ、LLM をそのまま呼び出し
-3. 上位 K 件のコンテキストを LLM プロンプトに注入
+1. utterance テキストをそのまま q パラメータとして
+   Coral Chronicle GET /retrieve?q=<text>&budget_ms=600 に問い合わせ
+   （embedding 化は C2 側で行い、Index 構築と同一モデルで整合を取る）
+   └─ タイムアウト（600 ms）→ RAG スキップ、LLM をそのまま呼び出し
+2. 上位 K 件のコンテキストを LLM プロンプトに注入
 ```
+
+> **TBD（v0.2）**: embedding をクライアント（L2）側で計算して渡す形式への拡張も検討候補。
 
 **Web 検索：**
 - さらに「時事情報が必要」「Coral Chronicle にない情報」と判定した場合のみ
@@ -136,6 +140,7 @@
 | 出力 | opus 音声ファイル → オブジェクトストレージ保存 → URL |
 | 発行イベント | `tts.done` |
 | フォールバック | TTS 失敗 → `tts.done` に `audio_url: null` で発行、テキストのみ Coral Chronicle 保存 |
+| 実行環境 | スピーカー依存のためローカル実行を許容（例外―`system.md` § 5.6）。Python パッケージは `.venv` 内に閉じる |
 
 ---
 
@@ -193,6 +198,8 @@ State:
 
 ## 7. 設定値・環境変数（案）
 
+**非機密設定**（リポジトリへのコミット可）:
+
 ```
 L2_STT_ENGINE=faster-whisper         # STT エンジン
 L2_STT_MODEL=large-v3                # モデルサイズ
@@ -206,6 +213,17 @@ L2_AUDIO_BUCKET=aibyss-raw           # 音声保存バケット
 C2_API_URL=http://localhost:8100      # Coral Chronicle REST API
 ```
 
+**機密情報**（`.env` に記載・コミット禁止）:
+
+```
+OPENAI_API_KEY=sk-...              # LLM API 認証（OpenAI）
+ANTHROPIC_API_KEY=sk-ant-...       # LLM API 認証（Anthropic・フォールバック用）
+C2_API_KEY=...                     # Coral Chronicle REST API 認証トークン（TBD）
+L2_STT_CLOUD_API_KEY=...           # クラウド STT フォールバック用 API キー（TBD）
+```
+
+> **実行環境**: Python サービス全体は `uv sync` + `.venv` で管理する。Event Bus などの外部インフラは Docker Compose で起動する（`system.md` § 5.6）。VAD / STT / TTS はハードウェア依存のため例外としローカル実行とするが、Python パッケージ管理は `.venv` 内に限定する。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
+
 ---
 
 ## 8. 未決事項 (TBD)
@@ -218,3 +236,4 @@ C2_API_URL=http://localhost:8100      # Coral Chronicle REST API
 - VAD パラメータの調整値
 - セッションの開始・終了条件（配信開始/終了に連動するか）
 - Web 検索ツールの選定（SerpAPI / Brave Search 等）
+- Event Bus 接続先の確定― 最終選定後は Docker Compose で起動（`system.md` § 5.6）
