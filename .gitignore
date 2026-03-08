@@ -205,3 +205,7 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Docker
+# ローカル上書き用 override ファイルはコミットしない
+docker-compose.override.yml

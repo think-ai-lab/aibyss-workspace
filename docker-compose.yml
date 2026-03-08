@@ -1,0 +1,39 @@
+# A.I.byss Suite — Docker Compose
+# Walking Skeleton Step 1: Redis Streams (Event Bus)
+#
+# 起動:  docker compose up -d
+# 停止:  docker compose down          （データは redis_data volume に保持）
+# 消去:  docker compose down -v       （volume ごと削除 ―― 開発データが消える点に注意）
+
+services:
+  redis:
+    image: redis:7-alpine
+    env_file:
+      - .env
+    ports:
+      - "6379:6379"
+    # AOF 有効 + RDB 無効 で append-only 永続化
+    command: >
+      redis-server
+      --appendonly yes
+      --save ""
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+# ─────────────────────────────────────────────────────────────────
+# 将来追加予定 (docker-compose.override.yml または Step N で追加)
+# ─────────────────────────────────────────────────────────────────
+# MinIO     : オブジェクトストレージ (音声ファイル out-of-band 保存)
+# Meilisearch: 全文検索 (SQLite FTS5 からの移行時)
+# Chroma/Qdrant: ベクトル DB (SQLite-vec からの移行時)
+# ─────────────────────────────────────────────────────────────────
+
+volumes:
+  redis_data:
+    driver: local
