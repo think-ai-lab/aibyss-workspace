@@ -1,6 +1,6 @@
 # Walking Skeleton 実装計画
 
-> v0.4 (2026-03-08) — Step 4 実装完了。
+> v0.5 (2026-03-08) — Step 5 実装完了。
 
 ---
 
@@ -21,7 +21,7 @@ A.I.byss Suite の全サービスを「まず薄く一気に通す」こと。
 | **2** | aibyss-coral-chronicle | DB + `append_event` + `POST /events` + `GET /timeline`（Bus なし単体） | ✅ 完了 |
 | **3** | aibyss-coral-chronicle | Redis Streams Consumer 追加 | ✅ 完了 |
 | **4** | aibyss-lab-lounge | 開発用テキストエミッタ → C2 + L2 の 2 サービス通し | ✅ 完了 |
-| 5 | aibyss-nautilus-v2 | 最小 HUD → 全サービス通し＋`hud.caption` の C2 保存確認 | 未着手 |
+| 5 | aibyss-nautilus-v2 | 最小 HUD → 全サービス通し＋`hud.caption` の C2 保存確認 | ✅ 完了 |
 | 6 | 全リポ | 全体スモークテスト（受け入れ条件の全 A〜G を満たすことを確認） | 未着手 |
 
 ---
@@ -115,6 +115,45 @@ L2 の `events.py` と同様に、V2 も `hud.caption` を組み立てた後、E
 v0.1 では UUIDv4 など任意文字列で仮実装してよいが、`trace_id` の形式は将来 W3C Trace Context  
 （`traceparent` ヘッダー形式: `00-<traceId>-<parentId>-<flags>`）に揃える予定。  
 実装時は TODO コメントを残し、フォーマットを固定しないこと（system.md §5.1）。
+
+---
+
+## Step 5 詳細
+
+### 目的
+
+- `tts.done` を Redis Streams から購読し `hud.caption` を生成・publish する
+- SSE ベースのブラウザ HUD で字幕をリアルタイム表示する
+- Walking Skeleton の全イベントフロー（`utterance.final` → `llm.final` → `tts.done` → `hud.caption`）を疎通させる
+
+### 決定事項
+
+| 項目 | 決定内容 | 根拠 |
+|------|---------|------|
+| ランタイム | Node.js 20+ / TypeScript / pnpm | V2 の設計方針 |
+| HTTP サーバ | `node:http` 標準モジュール | 外部フレームワーク不要の最小実装 |
+| スキーマ検証 | AJV v8 + ajv-formats | G-6 準拠。Python 側と同一 JSON Schema |
+| Consumer Group ID | `$`（サーバ起動後の新着のみ） | HUD はリアルタイム字幕。古いメッセージ不要 |
+| display_ms | `tts_done.payload.duration_ms ?? 4000` | 字幕表示時間を音声長に合わせる |
+| 再発行ループ防止 | `event.type === "hud.caption"` で即 XACK & skip | 自分が publish した hud.caption を再処理しない |
+| テスト | vitest + vi.mock（Redis・fs アクセスなし） | CI で Redis 不要 |
+
+### 追加・更新したファイル
+
+| ファイル | 区分 | 内容 |
+|---------|------|------|
+| `package.json` | **NEW** | pnpm プロジェクト定義、scripts: dev / typecheck / test |
+| `tsconfig.json` | **NEW** | TypeScript 設定（ESNext / Bundler / noEmit） |
+| `.env.example` | **NEW** | REDIS_URL / REDIS_STREAM_KEY / V2_HUD_PORT / AIBYSS_SCHEMA_PATH |
+| `src/schema.ts` | **NEW** | AJV 検証ラッパー、スキーマ自動探索 |
+| `src/events.ts` | **NEW** | `buildHudCaption()` — G-6 検証込み |
+| `src/bus.ts` | **NEW** | `ensureConsumerGroup()` / `publishEvent()` |
+| `src/server.ts` | **NEW** | HTTP サーバ（GET `/` / GET `/sse`）+ Consumer ループ |
+| `public/index.html` | **NEW** | ブラウザ字幕 HUD（SSE クライアント、イベントログ） |
+| `src/__tests__/events.test.ts` | **NEW** | buildHudCaption ユニットテスト 12 件 |
+| `src/__tests__/bus.test.ts` | **NEW** | bus ユニットテスト 6 件 |
+| `README.md` | **UPDATE** | セットアップ手順・アーキテクチャ図・Guardrails 表 |
+| `.gitignore` | **UPDATE** | `node_modules/`, `dist/`, `.env` を追加 |
 
 ---
 
