@@ -1,6 +1,6 @@
 # Walking Skeleton 実装計画
 
-> v0.3 (2026-03-08) — Step 3 実装完了。
+> v0.4 (2026-03-08) — Step 4 実装完了。
 
 ---
 
@@ -20,7 +20,7 @@ A.I.byss Suite の全サービスを「まず薄く一気に通す」こと。
 | **1** | aibyss-workspace | Redis Streams (Event Bus) を Docker Compose で起動 | ✅ 完了 |
 | **2** | aibyss-coral-chronicle | DB + `append_event` + `POST /events` + `GET /timeline`（Bus なし単体） | ✅ 完了 |
 | **3** | aibyss-coral-chronicle | Redis Streams Consumer 追加 | ✅ 完了 |
-| 4 | aibyss-lab-lounge | 開発用テキストエミッタ → C2 + L2 の 2 サービス通し | 未着手 |
+| **4** | aibyss-lab-lounge | 開発用テキストエミッタ → C2 + L2 の 2 サービス通し | ✅ 完了 |
 | 5 | aibyss-nautilus-v2 | 最小 HUD → 全サービス通し＋`hud.caption` の C2 保存確認 | 未着手 |
 | 6 | 全リポ | 全体スモークテスト（受け入れ条件の全 A〜G を満たすことを確認） | 未着手 |
 
