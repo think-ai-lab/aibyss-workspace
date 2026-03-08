@@ -1,6 +1,6 @@
 # Walking Skeleton 実装計画
 
-> v0.1 (2026-03-08) — Step 1 実装完了。
+> v0.3 (2026-03-08) — Step 3 実装完了。
 
 ---
 
@@ -18,8 +18,8 @@ A.I.byss Suite の全サービスを「まず薄く一気に通す」こと。
 | Step | 対象リポ | 内容 | 状態 |
 |------|---------|------|------|
 | **1** | aibyss-workspace | Redis Streams (Event Bus) を Docker Compose で起動 | ✅ 完了 |
-| 2 | aibyss-coral-chronicle | DB + `append_event` + `POST /events` + `GET /timeline`（Bus なし単体） | 未着手 |
-| 3 | aibyss-coral-chronicle | Redis Streams Consumer 追加 | 未着手 |
+| **2** | aibyss-coral-chronicle | DB + `append_event` + `POST /events` + `GET /timeline`（Bus なし単体） | ✅ 完了 |
+| **3** | aibyss-coral-chronicle | Redis Streams Consumer 追加 | ✅ 完了 |
 | 4 | aibyss-lab-lounge | 開発用テキストエミッタ → C2 + L2 の 2 サービス通し | 未着手 |
 | 5 | aibyss-nautilus-v2 | 最小 HUD → 全サービス通し＋`hud.caption` の C2 保存確認 | 未着手 |
 | 6 | 全リポ | 全体スモークテスト（受け入れ条件の全 A〜G を満たすことを確認） | 未着手 |
@@ -81,7 +81,7 @@ A.I.byss Suite の全サービスを「まず薄く一気に通す」こと。
 ### G-1: `stream_idx` は C2 の専権事項
 
 L2 / V2 が publish する Event Envelope に `stream_idx` を含めてはならない。  
-Event Envelope スキーマは `"additionalProperties": false` であるため、mixer が付与すると検証エラーになる。  
+Event Envelope スキーマは `"additionalProperties": false` であるため、emitter が付与すると検証エラーになる。  
 `stream_idx` は C2 が RAW に書き込む際に採番し（coral-chronicle.md §3.1）、ソートは常に `stream_idx` を使う。
 
 ### G-2: `POST /events` は L2/V2 の正規経路ではない
