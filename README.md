@@ -48,8 +48,8 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 
 ### Step 1 — インフラ起動（Redis Streams のみ）
 
-> **現在の状態**: Step 1 実装済み。Redis (Event Bus) のみ起動できます。  
-> C2 / L2 / V2 の実装は後続 Step で追加予定です。
+> **現在の状態**: Step 1〜5 まで実装済み。Redis / C2 / L2 / V2 すべてローカルで起動できます。  
+> Walking Skeleton の全体スモークテスト（Step 6）の実施手順は後述の「Step 6」節を参照してください。
 
 #### 前提
 
@@ -100,15 +100,114 @@ docker compose down
 docker compose down -v
 ```
 
-### 後続 Step（実装予定）
+### 実装済み Step
 
 | Step | 内容 |
 |------|------|
-| Step 2 | C2: DB + `append_event` + `POST /events` + `GET /timeline`（Bus なし単体） |
+| Step 2 | C2: DB + `append_event` + `POST /events` + `GET /timeline` |
 | Step 3 | C2: Redis Streams Consumer 追加 |
 | Step 4 | L2: 開発用テキストエミッタ → C2 + L2 通し |
 | Step 5 | V2: 最小 HUD → 全サービス通し + `hud.caption` の C2 保存確認 |
-| Step 6 | 全体スモークテスト |
+
+---
+
+### Step 6 — 全体スモークテスト
+
+受け入れ条件 A〜G をすべて手元で通す手順。
+
+> **前提**: 各リポジトリでそれぞれ `.env.example` を `.env` にコピー済みであること。  
+> 既定値のままで動作するため、Redis をローカル既定ポートで使う場合は編集不要。
+
+#### 起動順序（必ず順番通りに）
+
+```
+1. Redis   ← aibyss-workspace
+2. C2      ← aibyss-coral-chronicle
+3. V2      ← aibyss-nautilus-v2
+4. L2      ← aibyss-lab-lounge（エミッタで 1 パス流す）
+```
+
+#### 1. Redis を起動する
+
+```powershell
+cd aibyss-workspace
+docker compose up -d
+docker compose exec redis redis-cli ping   # -> PONG
+```
+
+#### 2. C2 を起動する（別ターミナル）
+
+```powershell
+cd aibyss-coral-chronicle
+uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+```
+
+成功ログ: `Consumer Group 'cg-c2' を確認/作成しました`
+
+#### 3. V2 を起動する（別ターミナル）
+
+```powershell
+cd aibyss-nautilus-v2
+pnpm dev
+```
+
+成功ログ: `[v2] HUD サーバ起動: http://localhost:3200`  
+成功ログ: `[v2] Redis 接続完了: redis://localhost:6379`
+
+ブラウザで `http://localhost:3200` を開いておく（字幕エリアが白枠で表示されれば待機中）。
+
+#### 4. L2 エミッタを実行する（別ターミナル）
+
+```powershell
+cd aibyss-lab-lounge
+uv run python -m lab_lounge.emitter "今日の天気を教えて"
+```
+
+出力の `stream_id` をコピーしておく（次の確認で使用）。
+
+#### 5. 受け入れ条件を確認する
+
+```powershell
+# stream_id を変数に代入（エミッタ出力からコピー）
+$sid = "ここに stream_id を貼り付け"
+
+# A/B/C/D: タイムライン 4 件確認
+Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+
+# E: V2 HUD 字幕表示 → ブラウザで確認済みであればOK
+
+# F: 重複排除（期待: 1回目 201、2回目 409）
+$body = '{"ver":"0.1","event_id":"fffffff0-0000-4000-8000-000000000001","ts":"2026-01-01T00:00:00.000Z","stream_id":"dup-test","session_id":"s1","trace_id":"00000000000000000000000000000001","type":"utterance.final","source":"lab-lounge","payload":{"text":"dup"}}'
+Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body
+# -> inserted: True  (201)
+Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body
+# -> 409 エラーが出れば OK
+
+# G: 再起動耐性（C2 を Ctrl+C → 再起動後に timeline が残ることを確認）
+# C2 再起動後に再度:
+Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+```
+
+#### 成功判定
+
+| # | コマンド | 期待される結果 |
+|---|---------|-------------|
+| A | `GET /timeline?stream_id=$sid` | `total: 4`、type: utterance.final / llm.final / tts.done / hud.caption |
+| B | 同上 | `stream_idx`: 0, 1, 2, 3（欠番なし） |
+| C | 同上 | source: lab-lounge × 3、nautilus-v2 × 1（hud.caption） |
+| D | 同上 | `ver: "0.1"`、`event_id` が UUID 形式、全必須フィールドあり |
+| E | ブラウザ `http://localhost:3200` | 字幕エリアに LLM ダミー応答テキストが表示される |
+| F | 同一 `event_id` を 2 回 POST | 1 回目 `201`、2 回目 `409` |
+| G | C2 再起動後に `GET /timeline` | データが保持されている |
+
+#### どのログを見れば成功か
+
+| サービス | 成功ログ |
+|---------|---------|
+| C2 | `appended event_id=<uuid> stream_idx=<n>` が 4 行出る |
+| V2 | `[v2]` ログが tts.done を受信し hud.caption を publish したことを示す |
+| V2 | ブラウザのイベントログ欄に `hud.caption` が 1 件追記される |
+| Redis | `docker compose exec redis redis-cli XLEN aibyss:events` が `4` 以上 |
 
 ### テスト方針（暫定）
 
@@ -138,7 +237,7 @@ Lab Lounge・Coral Chronicle・Nautilus V2 間の非同期イベントはすべ�
   "type": "<domain>.<action>",      // 例: utterance.final / llm.final / tts.done
   "source": "<送信元サービス識別子>", // 例: lab-lounge
   "payload": { /* type ごとに異なる */ },
-  "seq": 1,                          // 推奨: stream 内順序番号
+  "seq": 1,                          // 推奨: publisher-local な補助番号（全体順序には使わない）
   "links": ["<event_id>"]            // 推奨: 因果リンク（UUID または ULID）
 }
 ```
@@ -146,3 +245,16 @@ Lab Lounge・Coral Chronicle・Nautilus V2 間の非同期イベントはすべ�
 - スキーマ: [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json)
 - サンプル: [`specs/examples/`](specs/examples/)
 - 設計背景: [`docs/architecture.md`](docs/architecture.md)
+
+---
+
+## 真実源（Source of Truth）
+
+| 関心領域 | 真実源 |
+|---------|--------|
+| 実装進捗 / 受け入れ条件 / Guardrails | [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) |
+| サービス設計契約（通信方針・責務境界） | [`docs/design/system.md`](docs/design/system.md) および各サービス設計（`docs/design/`） |
+| Event Envelope フォーマット | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) |
+| 各サービスの操作手順 | 各リポジトリの `README.md` |
+
+> 矛盾が生じた場合は上記の優先順で真実源を参照し、README 側を修正する。

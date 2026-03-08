@@ -1,6 +1,6 @@
 # Walking Skeleton 実装計画
 
-> v0.5 (2026-03-08) — Step 5 実装完了。
+> v0.6 (2026-03-08) — Step 6 確認手順整備完了。
 
 ---
 
@@ -22,7 +22,7 @@ A.I.byss Suite の全サービスを「まず薄く一気に通す」こと。
 | **3** | aibyss-coral-chronicle | Redis Streams Consumer 追加 | ✅ 完了 |
 | **4** | aibyss-lab-lounge | 開発用テキストエミッタ → C2 + L2 の 2 サービス通し | ✅ 完了 |
 | 5 | aibyss-nautilus-v2 | 最小 HUD → 全サービス通し＋`hud.caption` の C2 保存確認 | ✅ 完了 |
-| 6 | 全リポ | 全体スモークテスト（受け入れ条件の全 A〜G を満たすことを確認） | 未着手 |
+| **6** | 全リポ | 全体スモークテスト（受け入れ条件の全 A〜G を満たすことを確認） | ✅ 手順整備完了 |
 
 ---
 
@@ -150,10 +150,80 @@ v0.1 では UUIDv4 など任意文字列で仮実装してよいが、`trace_id`
 | `src/bus.ts` | **NEW** | `ensureConsumerGroup()` / `publishEvent()` |
 | `src/server.ts` | **NEW** | HTTP サーバ（GET `/` / GET `/sse`）+ Consumer ループ |
 | `public/index.html` | **NEW** | ブラウザ字幕 HUD（SSE クライアント、イベントログ） |
-| `src/__tests__/events.test.ts` | **NEW** | buildHudCaption ユニットテスト 12 件 |
-| `src/__tests__/bus.test.ts` | **NEW** | bus ユニットテスト 6 件 |
+| `src/__tests__/events.test.ts` | **NEW** | buildHudCaption ユニットテスト 13 件 |
+| `src/__tests__/bus.test.ts` | **NEW** | bus ユニットテスト 6 件（計 19/19 PASS） |
 | `README.md` | **UPDATE** | セットアップ手順・アーキテクチャ図・Guardrails 表 |
 | `.gitignore` | **UPDATE** | `node_modules/`, `dist/`, `.env` を追加 |
+
+---
+
+## Step 6 詳細
+
+### 目的
+
+- 受け入れ条件 A〜G をすべて手元で再現可能にする
+- 4 イベントが通る・HUD が出る・C2 に残る・重複排除・再起動耐性を確認する
+
+### 起動順序
+
+```
+1. Redis   (aibyss-workspace)       docker compose up -d
+2. C2      (aibyss-coral-chronicle) uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+3. V2      (aibyss-nautilus-v2)     pnpm dev
+4. L2      (aibyss-lab-lounge)      uv run python -m lab_lounge.emitter "テキスト"
+```
+
+### 確認手順（PowerShell コピペ用）
+
+```powershell
+# ① L2 エミッタ実行 → stream_id をコピー
+uv run python -m lab_lounge.emitter "今日の天気を教えて"
+
+# ② stream_id をセット
+$sid = "ここに stream_id"
+
+# ③ A/B/C/D: タイムライン 4 件確認
+Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+
+# ④ F: 重複排除テスト
+$body = '{"ver":"0.1","event_id":"fffffff0-0000-4000-8000-000000000001","ts":"2026-01-01T00:00:00.000Z","stream_id":"dup-test","session_id":"s1","trace_id":"00000000000000000000000000000001","type":"utterance.final","source":"lab-lounge","payload":{"text":"dup"}}'
+Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body  # 201
+Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body  # 409
+
+# ⑤ G: 再起動耐性（C2 を Ctrl+C → uv run uvicorn ... → 再確認）
+Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+```
+
+### 成功判定早見表
+
+| # | 確認内容 | 期待値 | どこを見るか |
+|---|---------|--------|-----------|
+| A | タイムライン件数 | `total: 4` | `Invoke-RestMethod /timeline` |
+| B | `stream_idx` 連番 | 0, 1, 2, 3 | 同上 |
+| C | `source` | lab-lounge×3 / nautilus-v2×1 | 同上 |
+| D | スキーマ準拠 | `ver:"0.1"` / UUID / 全必須フィールドあり | 同上 |
+| E | HUD 字幕表示 | `http://localhost:3200` に字幕が表示される | ブラウザ |
+| F | 重複排除 | 1回目 201 / 2回目 409 | Invoke-RestMethod の返値・例外 |
+| G | 再起動耐性 | C2 再起動後も `total: 4` | `Invoke-RestMethod /timeline` |
+
+### どのログを見れば成功か
+
+| サービス | 成功ログ |
+|---------|--------|
+| C2 | `appended event_id=<uuid> stream_idx=<n>` が 4 行 |
+| V2 | 起動時: `[v2] HUD サーバ起動:` / `[v2] Redis 接続完了:` が出ること |
+| V2 | ブラウザ右上のイベントログ欄に `hud.caption` が 1 件追記されること |
+| Redis | `XLEN aibyss:events` が 4 以上 |
+
+### 追加・更新したファイル
+
+| ファイル | 区分 | 内容 |
+|---------|------|------|
+| `aibyss-workspace/README.md` | **UPDATE** | Step 6 手順節（起動順序・確認コマンド・成功判定表） |
+| `aibyss-coral-chronicle/README.md` | **UPDATE** | Step 6 スモークテスト確認コマンド節 |
+| `aibyss-lab-lounge/README.md` | **UPDATE** | Step 6 L2 の役割節（stream_id コピー手順） |
+| `aibyss-nautilus-v2/README.md` | **UPDATE** | G-3 追加・Step 6 V2 成功判定節 |
+| `docs/plan/walking-skeleton.md` | **UPDATE** | テスト件数修正・Step 6 詳細節追加・v0.6 |
 
 ---
 
