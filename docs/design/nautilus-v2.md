@@ -147,7 +147,8 @@ Stage 4: 削除 / ブロック（最終手段）
 **字幕（hud.caption）の表示ロジック：**
 - Event Bus の `tts.done` を購読し、`payload.text` を字幕に表示
 - 表示継続は `tts.done.payload.duration_ms` に合わせてフェードアウト
-- Nautilus V2 が `hud.caption` イベントを発行して自分の HUD に通知（ループバック形式）
+- Nautilus V2 が `hud.caption` イベントを Event Bus に発行→ 自分の HUD に通知（ループバック形式）、かつ Coral Chronicle が購読・保存
+- `hud.caption` は表示位置・スタイル・字幕表示時間の正確な記録を持つため、HUD リプレイは `tts.done` ではなく `hud.caption` を2優先する
 
 ---
 
@@ -192,7 +193,7 @@ Coral Chronicle の過去複数回の NOTE を横断検索し、成功パター�
 | `comment.ingested` | コメント取り込み時 | Coral Chronicle |
 | `highlight.created` | Fast/Deep Lane が注目判定 | Coral Chronicle |
 | `mod.action` | Moderation 操作実行時 | Coral Chronicle |
-| `hud.caption` | AI 発話の字幕表示時 | — （HUD 自己参照） |
+| `hud.caption` | AI 発話の字幕表示時 | Coral Chronicle（HUD リプレイ・監査用） |
 
 ---
 
@@ -216,7 +217,7 @@ V2_COMMENT_CONTEXT_WINDOW_MS=15000  # 文脈リンク ±ms
 V2_FAST_LANE_WINDOW_S=10            # 流速計算ウィンドウ秒
 V2_DEEP_LANE_INTERVAL_S=30          # Deep Lane 実行間隔
 V2_MOD_AUTO_THRESHOLD=0.90          # 自動非表示の確度閾値
-V2_EMBEDDING_MODEL=text-embedding-3-small
+V2_EMBEDDING_MODEL=text-embedding-3-small  # v0.1: 外部 API 使用（将来ローカルモデルへ置換可能）
 C2_API_URL=http://localhost:8100
 V2_HUD_PORT=3200
 ```
@@ -230,7 +231,7 @@ OPENAI_API_KEY=sk-...              # Embedding API 認証（text-embedding-3-sma
 C2_API_KEY=...                     # Coral Chronicle REST API 認証トークン（TBD）
 ```
 
-> **実行環境**: HUD フロントエンド（Node.js 系）は `pnpm install` でプロジェクトローカルにパッケージ管理し、グローバルインストール禁止。Embedding 等の Python 処理が発生する場合は `uv` + `.venv` で管理する。Event Bus や外部 DB は Docker Compose で起動する（`system.md` § 5.6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
+> **実行環境**: HUD フロントエンド（Node.js 系）は `pnpm install` でプロジェクトローカルにパッケージ管理し、グローバルインストール禁止。Embedding は v0.1 では外部 API（`V2_EMBEDDING_MODEL` で指定）を利用するため `OPENAI_API_KEY` が必要。将来ローカルモデルへの置換を想定した設計とする（`system.md` § 1 原則 6）。Python 処理が発生する場合は `uv` + `.venv` で管理する。Event Bus や外部 DB は Docker Compose で起動する（`system.md` § 5.6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
 
 ---
 
@@ -240,7 +241,7 @@ C2_API_KEY=...                     # Coral Chronicle REST API 認証トークン
 - プラットフォーム API の対応範囲（YouTube のみか Twitch 等も）
 - Fast Lane のネガティブ検出モデル（ルールベース vs 軽量 ML）
 - Deep Lane のクラスタリングアルゴリズムの選定（KMeans / HDBSCAN）
-- シーン境界の自動検出ロジック（話題変化の閘値）
+- シーン境界の自動検出ロジック（話題変化の閾値）
 - 配信後コメント回収のトリガータイミング
 - `author_id` 匿名化のソルト管理（Nautilus V2 内に留める設計の詳細）
 - チャット UI の対話エンジン（LLM 直呼び vs Lab Lounge 経由）

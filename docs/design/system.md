@@ -13,7 +13,7 @@
 | 3 | **イベントは append-only / 不変** | 後から再生・再計算できることが監査性の根拠 |
 | 4 | **NOTE/Index は再生成可能** | モデル刷新・閾値変更で過去データを再利用できる |
 | 5 | **モデレーションはヒューマンインザループ前提** | 誤爆より慎重さを優先し、説明責任を Coral Chronicle に記録 |
-| 6 | **ローカル処理優先（LLM 除く）** | VAD/STT/TTS/Embedding はローカル実行で速度・安定性を確保 |
+| 6 | **ローカル処理優先（LLM / Embedding 除く）** | VAD/STT/TTS はローカル優先で速度・安定性を確保。Embedding は v0.1 では外部 API を利用し、将来ローカルモデルへの置換が可能な設計とする |
 
 ---
 
@@ -34,7 +34,7 @@
 | `llm.final` | Lab Lounge | Coral Chronicle, Nautilus V2 | LLM 応答の確定 |
 | `tts.done` | Lab Lounge | Coral Chronicle, Nautilus V2 | TTS 完了（音声は out-of-band） |
 | `metric.*` | Lab Lounge | Coral Chronicle | レイテンシ等の計測値（任意） |
-| `hud.caption` | Nautilus V2 | — | HUD 字幕の表示指示（自己完結） |
+| `hud.caption` | Nautilus V2 | Coral Chronicle | HUD 字幕の表示状態。Coral Chronicle が保存し HUD リプレイ・監査に使う |
 | `highlight.created` | Nautilus V2 | Coral Chronicle | 注目コメントの記録 |
 | `mod.action` | Nautilus V2 | Coral Chronicle | モデレーション操作の記録 |
 | `comment.ingested` | Nautilus V2 | Coral Chronicle | コメント取り込み通知 |
@@ -47,7 +47,8 @@ Coral Chronicle が提供する同期 API。**通常運用では L2/V2 が能動
 
 ```
 POST /events                          ← RAW イベント追記（補助入口: デバッグ/リプレイ/インポート用）
-POST /notes                           ← NOTE 作成・更新（Nautilus V2 が分析結果を書き戻す）
+POST /notes                           ← NOTE 作成・更新（Nautilus V2 / Derivers が書き戻す）
+                                         created_by="human" の NOTE は更新禁止（409 Conflict を返す）
 
 GET  /retrieve?q=<query>&budget_ms=<n>  ← 意味検索（Lab Lounge の RAG 用）
 GET  /timeline?stream_id=<id>&t0=<ts>&t1=<ts>  ← 時系列抽出（Nautilus V2 の反省会用）
@@ -139,7 +140,9 @@ Lab Lounge が任意タイミングで発行する計測イベント。`type` �
 
 ### 3.5 `hud.caption`
 
-Nautilus V2 が HUD 字幕更新時に発行。
+Nautilus V2 が HUD 字幕更新時に発行。表示状態イベントとして Coral Chronicle に保存する。
+
+> **v0.1 方針**: `tts.done` は本文・再生時間を持つが、表示位置・スタイル・字幕表示時間の正確な記録は `hud.caption` のみにあるため、HUD リプレイは `hud.caption` を優先する。
 
 ```jsonc
 {
@@ -259,6 +262,7 @@ Nautilus V2 がプラットフォームからコメントを取り込んだ際�
 
 - `event_id` を主キーとして Coral Chronicle は重複 append を検知・無視できる設計にする。
 - Lab Lounge のフォールバック再試行時は同一 `event_id` を再利用しない（新規 ID で再発行する）。
+- **イベントの到着順（リプレイ・タイムライン・監査）**: Coral Chronicle が付与する `stream_idx` を正史順序とする。`seq` は各 publisher が `(session_id, source)` 内で採番する補助連番であり、L2/V2 が同じ `stream_id` に publish するため `seq` だけでは全体の順序を復元できない。
 
 ### 5.5 バージョニング
 

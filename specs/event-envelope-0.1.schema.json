@@ -62,7 +62,7 @@
     "seq": {
       "type": "integer",
       "minimum": 0,
-      "description": "[推奨] 同一 stream_id 内での順序番号。"
+      "description": "[推奨] publisher-local な補助連番。同一 (session_id, source) 内で単調増加させることを推奨する。L2/V2 が同じ stream_id に publish するため stream_id 単位の全体順序には使えない。リプレイ・タイムライン・監査における正史順序は Coral Chronicle が付与する stream_idx による。"
     },
     "links": {
       "type": "array",

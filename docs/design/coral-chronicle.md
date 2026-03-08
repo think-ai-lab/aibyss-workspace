@@ -29,6 +29,7 @@
   │  │  - comment.ingested                  │
   │  │  - highlight.created                 │
   │  │  - mod.action                        │
+  │  │  - hud.caption                       │
   │  │  - （その他 Event Envelope 準拠）    │
   │  └──────────────────────────────────────┘
   │              │
@@ -74,7 +75,8 @@ RawEvent {
 
   // Coral Chronicle が付与するフィールド（read model 用）
   ingested_at : datetime      // Coral Chronicle に届いた時刻
-  stream_idx  : int           // stream_id 内の到着順（重複排除済み）
+  stream_idx  : int           // Coral Chronicle への到着順（stream_id 内・重複排除済み）
+                               // リプレイ・タイムライン・監査における正史順序はこのフィールドを使う
 }
 ```
 
@@ -103,7 +105,7 @@ Note {
 **NOTE 上書きルール**:
 - `created_by = "human"` の NOTE は Deriver・外部サービスが更新・削除してはならない（人手編集を保護）。
 - `created_by = "auto"` または `"<service-id>"` の NOTE は再生成・上書きの対象としてよい。
-- `POST /notes` で既存 NOTE を更新する場合、`created_by = "human"` であれば `409 Conflict` を返す（詳細は §4 REST API 参照 **TBD**）。
+- `POST /notes` で既存 NOTE を更新する場合、`created_by = "human"` であれば `409 Conflict` を返す（詳細は §4.5 参照）。
 
 ### 3.3 `comment.ingested` payload の詳細
 
@@ -213,6 +215,47 @@ Response:
   }
 ```
 
+### 4.5 `POST /notes`
+
+NOTE を作成または更新する。`note_id` の有無と DB の存在確認で create/update を自動判定する。
+
+```
+Request:
+  Content-Type: application/json
+  Body:
+    {
+      "note_id"       : string?   // 省略時 → ULID を自動採番して CREATE
+                                  // 指定時 → DB を検索し、存在すれば UPDATE / なければ CREATE
+      "note_type"     : "summary" | "reflection" | "faq" | "topic" | "highlight" | "audit"  (必須)
+      "label"         : "confirmed" | "estimated" | "hypothesis" | "unknown"              (必須)
+      "title"         : string    (必須)
+      "body"          : string    (必須, Markdown)
+      "source_events" : string[]  (必須, 空配列可)  // 根拠 event_id リスト
+      "stream_id"     : string?   // NOTE が属するストリーム
+      "session_id"    : string?   // NOTE が属するセッション
+      "created_by"    : "auto" | "human" | "<service-id>"  (必須)
+    }
+```
+
+**create / update 判定ルール**:
+
+| 条件 | 動作 |
+|------|------|
+| `note_id` 未指定 | ULID を採番して **CREATE** |
+| `note_id` 指定 → DB に存在しない | 指定 ID でそのまま **CREATE** |
+| `note_id` 指定 → DB に存在 かつ `created_by = "human"` | **409 Conflict**（更新禁止） |
+| `note_id` 指定 → DB に存在 かつ `created_by ≠ "human"` | `updated_at` を更新して **UPDATE** |
+
+```
+Response:
+  201 Created  { "note_id": "<id>", "created_at": "<ts>" }             ← CREATE 成功
+  200 OK       { "note_id": "<id>", "updated_at": "<ts>" }             ← UPDATE 成功
+  409 Conflict { "error": "human_note_protected", "note_id": "<id>" }  ← 上書き禁止
+  400 Bad Request { "error": "<reason>" }                              ← スキーマ検証失敗 / 必須項目欠落
+```
+
+> `created_by = "human"` の NOTE を **置き換えたい** 場合は、`DELETE /notes/:note_id`（**v0.2 TBD**）で削除してから再作成する。v0.1 では更新禁止のみ実装する。
+
 ---
 
 ## 5. Derivers（非同期処理）
@@ -262,7 +305,7 @@ RAW に積まれたイベントを元に、NOTE や Index を非同期に生成�
 ```
 C2_DB_PATH=./data/c2.db            # SQLite ファイルパス（初期）
 C2_VECTOR_DB=sqlite-vec             # ベクトル DB バックエンド
-C2_EMBEDDING_MODEL=text-embedding-3-small
+C2_EMBEDDING_MODEL=text-embedding-3-small  # v0.1: 外部 API 使用（将来ローカルモデルへ置換可能）
 C2_DERIVER_MODE=async               # "async" | "batch" | "manual"
 C2_DERIVER_BATCH_INTERVAL_S=60      # バッチモード時の実行間隔
 C2_RETRIEVE_DEFAULT_K=5
@@ -279,7 +322,7 @@ MINIO_ROOT_USER=minioadmin         # MinIO 管理者ユーザー（開発用）
 MINIO_ROOT_PASSWORD=...            # MinIO 管理者パスワード（開発用）
 ```
 
-> **実行環境**: 本サービスの Python ビルドは `uv sync` + `.venv` で管理する。外部インフラ（Event Bus / DB / 検索エンジン）は Docker Compose で起動する（`system.md` § 5.6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
+> **実行環境**: 本サービスの Python ビルドは `uv sync` + `.venv` で管理する。外部インフラ（Event Bus / DB / 検索エンジン）は Docker Compose で起動する（`system.md` § 5.6）。Embedding は v0.1 では外部 API（`C2_EMBEDDING_MODEL` で指定）を利用するため `OPENAI_API_KEY` が必要。将来ローカルモデルへの置換を想定した設計とする（`system.md` § 1 原則 6）。機密情報は `.env` で管理し、`.env.example` に変数名のみを記載してリポジトリに含める（`system.md` § 5.7）。
 
 ---
 
