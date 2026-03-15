@@ -253,6 +253,7 @@ Lab Lounge・Coral Chronicle・Nautilus V2 間の非同期イベントはすべ�
 | 関心領域 | 真実源 |
 |---------|--------|
 | 実装進捗 / 受け入れ条件 / Guardrails | [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) |
+| real E2E 実行手順（Phase 1〜5 通し）| [`docs/plan/real-e2e.md`](docs/plan/real-e2e.md) |
 | サービス設計契約（通信方針・責務境界） | [`docs/design/system.md`](docs/design/system.md) および各サービス設計（`docs/design/`） |
 | Event Envelope フォーマット | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) |
 | 各サービスの操作手順 | 各リポジトリの `README.md` |
