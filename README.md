@@ -36,6 +36,9 @@ Nautilus V2 ──(query_timeline: 反省会/企画)◄─── Coral Chronicle
 |------|------|
 | [`docs/architecture.md`](docs/architecture.md) | サービス全体像・イベントフロー・通信方針 |
 | [`docs/design/`](docs/design/) | **詳細設計ドキュメント**（system / lab-lounge / coral-chronicle / nautilus-v2） |
+| [`docs/plan/`](docs/plan/) | **スプリント計画**（walking-skeleton / real-e2e / grounded-e2e） |
+| [`docs/kb/`](docs/kb/) | **seed corpus**（RAG 用 Markdown 文書の真実源 / 6 文書） |
+| [`docs/handoff/`](docs/handoff/) | **引き継ぎメモ**（スプリント間の設計判断・背景情報） |
 | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) | 全サービス共通の Event Envelope スキーマ |
 | [`specs/examples/`](specs/examples/) | イベント type ごとの JSON サンプル |
 
@@ -48,7 +51,8 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 
 ### Step 1 — インフラ起動（Redis Streams のみ）
 
-> **現在の状態**: Step 1〜5 まで実装済み。Redis / C2 / L2 / V2 すべてローカルで起動できます。  
+> **現在の状態**: Walking Skeleton (Step 1〜6) + Real E2E (Phase 1〜5) + **Grounded E2E v1 (RAG 統合)** まで実装済み。
+> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が seed corpus を参照した RAG 応答を返せます。
 > Walking Skeleton の全体スモークテスト（Step 6）の実施手順は後述の「Step 6」節を参照してください。
 
 #### 前提
@@ -254,6 +258,9 @@ Lab Lounge・Coral Chronicle・Nautilus V2 間の非同期イベントはすべ�
 |---------|--------|
 | 実装進捗 / 受け入れ条件 / Guardrails | [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) |
 | real E2E 実行手順（Phase 1〜5 通し）| [`docs/plan/real-e2e.md`](docs/plan/real-e2e.md) |
+| Grounded E2E スプリント計画（RAG 統合）| [`docs/plan/grounded-e2e.md`](docs/plan/grounded-e2e.md) |
+| スプリント設計判断の背景・引き継ぎ情報 | [`docs/handoff/sprint-context.md`](docs/handoff/sprint-context.md) |
+| RAG 用 seed corpus（真実源）| [`docs/kb/`](docs/kb/) |
 | サービス設計契約（通信方針・責務境界） | [`docs/design/system.md`](docs/design/system.md) および各サービス設計（`docs/design/`） |
 | Event Envelope フォーマット | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) |
 | 各サービスの操作手順 | 各リポジトリの `README.md` |
