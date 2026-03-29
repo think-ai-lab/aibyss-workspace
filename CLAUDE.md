@@ -39,55 +39,40 @@ utterance.final → llm.final → tts.done → hud.caption
 
 ---
 
-## 現在のスプリント: Grounded E2E v1
+## 現在のスプリント: Axis A — マルチキャラクター対応 ✅ 完了 (2026-03-29)
 
 ### ゴール
 
-**「知識参照つき 1 往復」が text / audio-file / mic の 3 経路で壊れず通ること。**
+**単一キャラクター応答からマルチキャラクター応答へ拡張し、ライブ配信に近づく。**
 
-### 完了条件
+### 完了条件（全 PASS）
 
-| # | 条件 |
-|---|------|
-| G-E2E-1 | 既存 Real E2E v1 の受け入れ条件（R-1〜R-5）が落ちない |
-| G-E2E-2 | `L2_ENABLE_RAG=true/false` で切り替えられる |
-| G-E2E-3 | seed corpus に入れた内容について、RAG on 時に知識反映された応答が返る |
-| G-E2E-4 | retrieval の有無と所要時間が LangSmith / ローカルログから追える |
+| # | 条件 | 結果 |
+|---|------|------|
+| AX-1 | 既存 47 テスト + Real E2E v1 受け入れ条件維持 | ✅ 245 テスト全通過 |
+| AX-2 | `run_pipeline("ミミ様、...")` → mimi のシステムプロンプト + TTS ボイスで応答 | ✅ |
+| AX-3 | `run_pipeline("ちさめさん、...")` → chisame へルーティング | ✅ |
+| AX-4 | `run_pipeline("こんにちは")` → デフォルトキャラクターで応答 | ✅ |
+| AX-5 | `tts.done` payload の `speaker` がキャラクター slug | ✅ |
+| AX-6 | Porcupine ウェイクワード検知で正しいキャラクターが特定される | ✅ |
+| AX-7 | `run_loop.py` でウェイクワード → 録音 → STT → Pipeline → TTS → 再生のループ | ✅ |
+| AX-8 | VOICEPEAK プロバイダで音声合成が動作する | ✅ |
+| AX-9 | 全 3 イベントがスキーマ検証を通過 | ✅ |
+| AX-10 | 新規テスト 15 件以上 | ✅ 33 件新規 |
 
-### 設計方針（重要）
+### 新規ファイル
 
-- **公開イベント契約は 4 件のまま変えない**（utterance.final / llm.final / tts.done / hud.caption）
-- `retrieval.done` は今スプリントでは追加しない → `llm.final` のメタデータと LangSmith / debug logs で retrieval を見える化する
-- **RAG は L2 ローカル実装で先に成立させる** → 将来 C2 側へ差し替えられるよう Retriever だけ抽象化
-- RAG が失敗しても **非 RAG で会話は成立する**（fallback 必須）
-- query rewrite なし / STT テキストをそのまま query / top-k 固定
+- `src/lab_lounge/characters.py` — CharacterConfig レジストリ（5 キャラ）
+- `src/lab_lounge/router.py` — 発話ルーティング
+- `src/lab_lounge/wake_word.py` — Porcupine ウェイクワード検知
+- `src/lab_lounge/run_loop.py` — 連続ループ CLI
 
-### ToDo（実施順）
+### 次スプリント候補
 
-1. **P0: semantic smoke WAV** — 実発話 WAV を用意し STT 検証
-2. **P0: TTS 既定路線を WAV 寄せ** — voicevox を標準扱い、edge-tts の扱いを明記
-3. **P0: silence threshold 校正導線** — `scripts/calibrate_silence.py` を追加
-4. **P1: seed corpus** — `aibyss-workspace/docs/kb/*.md` に 6〜30 文書
-5. **P1: 配置ルール** — 真実源: workspace/docs/kb/ → 実行用: lab-lounge/data/index/
-6. **P2: Retriever interface** — `src/lab_lounge/retriever.py`（抽象化）
-7. **P2: KB Loader** — `src/lab_lounge/kb_loader.py`（Markdown 読み込み + チャンク化）
-8. **P2: Index Builder** — `scripts/build_index.py`（seed docs → index 生成）
-9. **P2: Pipeline 拡張** — `STT → Retrieve(optional) → LLM → TTS`
-10. **P2: Feature Flags** — `L2_ENABLE_RAG` / `L2_RAG_TOP_K` / `L2_KB_PATH`
-11. **P3: 観測メトリクス** — rag_used / retrieval_latency_ms / retrieved_doc_count / retrieved_doc_ids / answer_mode
-12. **P3: debug artifacts** — `logs/stt_output.json` / `logs/retrieval.json` / `logs/llm_prompt.txt` / `logs/llm_response.txt`
-13. **P4: grounded-e2e runbook** — `docs/plan/grounded-e2e.md`
-14. **P4: smoke script** — `scripts/smoke-grounded-e2e.ps1`
-15. **P4: テスト** — `tests/test_retriever.py` / `tests/test_rag_pipeline.py`
-
-### 今スプリントでは後回し
-
-- `retrieval.done` の公開イベント化
-- C2 ネイティブ embedding / NOTE / index 実装
-- VAD / push-to-talk
-- マルチエージェント協調
-- UI 演出の磨き込み
-- 長期記憶
+- マルチエージェント協調 / LangGraph state machine
+- 素材収集モード
+- C2 NOTE / Index / VectorDB
+- コメント取得（YouTube / Twitch API）
 
 ---
 
@@ -122,10 +107,14 @@ L2_TTS_VOICE=89
 L2_TTS_SPEAKER=Voidoll
 L2_TTS_OUTPUT_DIR=./data/audio
 L2_TTS_VOICEVOX_URL=http://localhost:50021
-# 今スプリントで追加予定:
 L2_ENABLE_RAG=false
 L2_RAG_TOP_K=3
 L2_KB_PATH=./data/index
+# Axis A で追加:
+L2_DEFAULT_SPEAKER=octamaid
+L2_PORCUPINE_ACCESS_KEY=...
+L2_PORCUPINE_MODEL_DIR=./porcupine/
+L2_TTS_VOICEPEAK_PATH=voicepeak
 ```
 
 ---
@@ -172,7 +161,8 @@ L2_KB_PATH=./data/index
 |---------|--------|
 | 実装進捗 / 受け入れ条件 / Guardrails | `docs/plan/walking-skeleton.md` |
 | Real E2E 実行手順（Phase 1〜5） | `docs/plan/real-e2e.md` |
-| **Grounded E2E スプリント計画** | **`docs/plan/grounded-e2e.md`** |
+| Grounded E2E スプリント計画 | `docs/plan/grounded-e2e.md` |
+| **Axis A スプリント計画 (最新)** | **Notion: Sprint: Axis A — マルチキャラクター対応** |
 | サービス設計契約 | `docs/design/system.md` および各サービス設計 |
 | Event Envelope フォーマット | `specs/event-envelope-0.1.schema.json` |
 | seed corpus（知識ベース正本） | `docs/kb/*.md`（今スプリントで作成予定）|
@@ -186,6 +176,8 @@ L2_KB_PATH=./data/index
 |---------|------|
 | Walking Skeleton (Step 1-6) | Redis / C2 DB / Consumer / L2 エミッタ / V2 HUD / 全体スモーク |
 | Real E2E v1 (Phase 1-5) | real STT / real LLM / real TTS / LangSmith / マイク入力 |
+| Grounded E2E v1 | 最小 RAG 統合（seed corpus / retriever / fallback / debug artifacts / 47 テスト） |
+| **Axis A: マルチキャラクター対応** | characters / router / wake_word / run_loop / VOICEPEAK / 245 テスト (2026-03-29) |
 
 ### Real E2E v1 の受け入れ条件（維持必須）
 
