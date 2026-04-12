@@ -13,7 +13,7 @@ Think-AI Lab. のコアツール群 **Lab Lounge / Coral Chronicle / Nautilus V2
 | 識別子 | リポジトリ | 一言 | 主な責務 |
 |--------|-----------|------|---------|
 | **L2** | [aibyss-lab-lounge](../aibyss-lab-lounge) | 会話ランタイム | STT / LLM / TTS・ツール呼び出し・会話ターン管理・イベント発行。低レイテンシ＆フォールバック重視 |
-| **C2** | [aibyss-coral-chronicle](../aibyss-coral-chronicle) | 歴史書 | Event ingest・append-only RAW 永続化（正史）・索引/検索/リプレイ。将来: Derivers（NOTE/Embedding/集計） |
+| **C2** | [aibyss-coral-chronicle](../aibyss-coral-chronicle) | 歴史書 | Event ingest・append-only RAW 永続化（正史）・意味検索 (sqlite-vec + voyage-4-large)・会話メモリ RAG・Embedding Deriver |
 | **V2** | [aibyss-nautilus-v2](../aibyss-nautilus-v2) | 操舵輪 | コメント潮流可視化 HUD・モデレーション・事後分析・反省会/企画サポート |
 | **WS** | aibyss-workspace *(ここ)* | 港 | 共通ドキュメント・スキーマ・テンプレート |
 
@@ -51,9 +51,10 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 
 ### Step 1 — インフラ起動（Redis Streams のみ）
 
-> **現在の状態**: Walking Skeleton (Step 1〜6) + Real E2E (Phase 1〜5) + **Grounded E2E v1 (RAG 統合)** まで実装済み。
-> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が seed corpus を参照した RAG 応答を返せます。
-> Walking Skeleton の全体スモークテスト（Step 6）の実施手順は後述の「Step 6」節を参照してください。
+> **現在の状態** (2026-04-12):
+> Walking Skeleton (Step 1-6) + Real E2E (Phase 1-5) + Grounded E2E v1 (RAG) + **Axis A** (マルチキャラクター) + **Axis B** (配信演出・会話基盤) + **Axis C** (意味検索・会話メモリ) まで実装済み。
+> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が C2 の意味検索 (sqlite-vec + Voyage AI) を使った RAG 応答を返せる。
+> テスト: L2 **586 passed** / C2 **121 passed** / V2 35 passed。
 
 #### 前提
 
@@ -259,6 +260,9 @@ Lab Lounge・Coral Chronicle・Nautilus V2 間の非同期イベントはすべ�
 | 実装進捗 / 受け入れ条件 / Guardrails | [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) |
 | real E2E 実行手順（Phase 1〜5 通し）| [`docs/plan/real-e2e.md`](docs/plan/real-e2e.md) |
 | Grounded E2E スプリント計画（RAG 統合）| [`docs/plan/grounded-e2e.md`](docs/plan/grounded-e2e.md) |
+| **Sprint 進捗 (Axis A〜C)** | **Notion: A.I.byss Suite ページ** |
+| C2 意味検索設計 (v0.2) | [`docs/design/coral-chronicle.md`](docs/design/coral-chronicle.md) §4.3 / §9.4 |
+| L2 retriever 設計 (RRF) | [`docs/design/lab-lounge-retriever.md`](docs/design/lab-lounge-retriever.md) |
 | スプリント設計判断の背景・引き継ぎ情報 | [`docs/handoff/sprint-context.md`](docs/handoff/sprint-context.md) |
 | RAG 用 seed corpus（真実源）| [`docs/kb/`](docs/kb/) |
 | サービス設計契約（通信方針・責務境界） | [`docs/design/system.md`](docs/design/system.md) および各サービス設計（`docs/design/`） |

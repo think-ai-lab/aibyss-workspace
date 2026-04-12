@@ -1,7 +1,7 @@
 # CLAUDE.md — A.I.byss Suite 開発ガイド
 
 > このファイルは Claude Code / VSCode Claude 拡張機能が自動的に読み込むプロジェクト指示書です。
-> 最終更新: 2026-03-22
+> 最終更新: 2026-04-12
 
 ---
 
@@ -39,7 +39,17 @@ utterance.final → llm.final → tts.done → hud.caption
 
 ---
 
-## 現在のスプリント: Axis A — マルチキャラクター対応 ✅ 完了 (2026-03-29)
+## 最新のスプリント: Axis C — C2 意味検索導入 + L2 演出改善 ✅ 完了 (2026-04-12)
+
+### 主な成果
+- C2: sqlite-vec + voyage-4-large による意味検索 (v0.2)、Embedding Deriver、reindex CLI
+- L2: RRF merge (CompositeRetriever)、フィラー emotion/pose 対応、WAV ストリーミング再生、立ち絵タイミング同期
+- テスト: C2 **121 passed** / L2 **586 passed**
+- 詳細: Notion [Sprint: Axis C](https://www.notion.so/33fe38612fe8818ca07af66a6d0bc3cf) 参照
+
+---
+
+## 過去スプリント: Axis A — マルチキャラクター対応 ✅ 完了 (2026-03-29)
 
 ### ゴール
 
@@ -80,8 +90,8 @@ utterance.final → llm.final → tts.done → hud.caption
 
 | サービス | 言語/ランタイム | 主要ライブラリ |
 |---------|--------------|-------------|
-| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEVOX |
-| C2 | Python 3.11+ / uv | FastAPI, SQLite, Redis |
+| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK, obsws-python |
+| C2 | Python 3.11+ / uv | FastAPI, SQLite, sqlite-vec, Voyage AI (httpx), Redis, numpy |
 | V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
 | WS | — | Docker Compose (Redis 7-alpine) |
 
@@ -178,6 +188,9 @@ L2_TTS_VOICEPEAK_PATH=voicepeak
 | Real E2E v1 (Phase 1-5) | real STT / real LLM / real TTS / LangSmith / マイク入力 |
 | Grounded E2E v1 | 最小 RAG 統合（seed corpus / retriever / fallback / debug artifacts / 47 テスト） |
 | **Axis A: マルチキャラクター対応** | characters / router / wake_word / run_loop / VOICEPEAK / 245 テスト (2026-03-29) |
+| **Axis A': 配信体験・レイテンシ改善** | フィラー / VAD WebRTC / 2nd TTS / ログサニタイズ / 450 テスト (2026-04-05) |
+| **Axis B: 配信演出・会話基盤強化** | 立ち絵 OBS / 意図ゲート / C2 RAG v0.1 スケルトン / 573+52 テスト (2026-04-11) |
+| **Axis C: C2 意味検索 + L2 演出改善** | sqlite-vec + Voyage / RRF / filler emotion / pose sync / 586+121 テスト (2026-04-12) |
 
 ### Real E2E v1 の受け入れ条件（維持必須）
 
