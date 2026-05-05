@@ -209,3 +209,9 @@ __marimo__/
 # Docker
 # ローカル上書き用 override ファイルはコミットしない
 docker-compose.override.yml
+
+
+# ── Project artifacts ────────────────────────────────────────────
+# 観測ログ・実行レポート等のローカル成果物。
+# Notion等の共有先へ転記する前提のため、リポジトリには含めない。
+reports/
