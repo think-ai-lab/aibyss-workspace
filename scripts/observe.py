@@ -15,12 +15,19 @@ Markdown レポートを生成する。
 本スクリプトはその裏付けとなる客観データを提供する。
 
 【実行】
-PowerShell から:
-  cd T:\\repos\\aibyss\\aibyss-lab-lounge
-  uv run --extra obs python ..\\aibyss-workspace\\scripts\\observe.py --mode dev
+4 リポを並列に置いた親ディレクトリ (例: `repos/`) にいる状態を前提とする:
+    repos/
+      aibyss-workspace/
+      aibyss-lab-lounge/
+      aibyss-coral-chronicle/
+      aibyss-nautilus-v2/
 
-ラッパースクリプト経由 (推奨):
-  T:\\repos\\aibyss\\aibyss-workspace\\scripts\\aibyss.ps1 observe dev
+PowerShell から直接 (L2 の uv 環境で実行):
+  cd aibyss-lab-lounge
+  uv run --extra obs python ../aibyss-workspace/scripts/observe.py --mode dev
+
+ラッパースクリプト経由 (推奨、cd 不要):
+  ./aibyss-workspace/scripts/aibyss.ps1 observe dev
 
 【出力】
   aibyss-workspace/reports/observe-{YYYYMMDD-HHMMSS}.md
