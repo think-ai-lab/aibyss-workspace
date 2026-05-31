@@ -14,19 +14,49 @@ Think-AI Lab. のコアツール群 **Lab Lounge / Coral Chronicle / Nautilus V2
 |--------|-----------|------|---------|
 | **L2** | [aibyss-lab-lounge](../aibyss-lab-lounge) | 会話ランタイム | STT / LLM / TTS・ツール呼び出し・会話ターン管理・イベント発行。低レイテンシ＆フォールバック重視 |
 | **C2** | [aibyss-coral-chronicle](../aibyss-coral-chronicle) | 歴史書 | Event ingest・append-only RAW 永続化（正史）・意味検索 (sqlite-vec + voyage-4-large)・会話メモリ RAG・Embedding Deriver |
-| **V2** | [aibyss-nautilus-v2](../aibyss-nautilus-v2) | 操舵輪 | コメント潮流可視化 HUD・モデレーション・事後分析・反省会/企画サポート |
+| **V2** | [aibyss-nautilus-v2](../aibyss-nautilus-v2) | 操舵輪 | 字幕・吹き出し・キャラ状態の HUD overlay（OBS / WebSocket）【実装済】／コメント潮流分析・モデレーション・反省会/企画サポート【将来構想】 |
 | **WS** | aibyss-workspace *(ここ)* | 港 | 共通ドキュメント・スキーマ・テンプレート |
 
 ### データの流れ
 
+```mermaid
+flowchart LR
+    L2["Lab Lounge<br/>（会話ランタイム）"]
+    BUS["Redis Streams<br/>aibyss:events（Event Bus）"]
+    C2["Coral Chronicle<br/>RAW 永続化（正史）+ 意味検索"]
+    V2["Nautilus V2<br/>HUD 生成"]
+    BR["Browser / OBS overlay"]
+    OBS["OBS Studio<br/>（立ち絵 pose/emotion）"]
+    L2 -->|XADD イベント| BUS
+    BUS -->|XREADGROUP cg-c2| C2
+    BUS -->|XREADGROUP cg-v2| V2
+    V2 -->|XADD hud.caption| BUS
+    L2 -.->|HTTP GET /retrieve（RAG 参照）| C2
+    V2 -->|WebSocket /ws| BR
+    L2 -->|OBS WebSocket| OBS
 ```
-Lab Lounge ──(emit_event)───────────────────► Coral Chronicle  RAW store（append-only / 正史）
-                                                   │
-Lab Lounge ──(retrieve: 必要時のみ RAG)◄──────────┤  NOTE / Index（再生成可能な派生）
-                                                   │         ▲
-Nautilus V2 ──(分析結果 NOTE / モデ操作)───────────┘─────────┘
-Nautilus V2 ──(query_timeline: 反省会/企画)◄─── Coral Chronicle
-```
+
+- **サービス間イベント**: Redis Streams（`aibyss:events`）。L2 が発行、C2（`cg-c2`）と V2（`cg-v2`）が購読。V2 は `hud.caption` を発行し直し、それも C2 に残る。
+- **RAG 参照**: L2 → C2 を HTTP（`GET /retrieve`・`/retrieve/recent`）で同期参照。
+- **HUD 配信**: V2 → ブラウザ overlay を WebSocket（`/ws`）で broadcast。
+- **立ち絵**: L2 → OBS を OBS WebSocket で制御（音声と同様に out-of-band）。
+
+> 全体像と一発話のイベントライフサイクルは編集可能な draw.io 図を参照（diagrams.net / VS Code draw.io 拡張で開ける）:
+> [`docs/diagrams/aibyss-suite-integration.drawio`](docs/diagrams/aibyss-suite-integration.drawio) ・ [`docs/diagrams/event-lifecycle.drawio`](docs/diagrams/event-lifecycle.drawio)
+
+### イベント taxonomy
+
+| type | source | 主な consumer | 用途 |
+|------|--------|--------------|------|
+| `utterance.final` | lab-lounge | C2 | STT 確定テキスト |
+| `llm.final` | lab-lounge | C2 | LLM 応答（RAG メタ付き） |
+| `tts.done` | lab-lounge | C2 / V2 | 音声合成完了 → V2 が hud.caption 化 |
+| `bubble.update` | lab-lounge | V2 | OBS 吹き出し（speech_status / speech_content / raisehand） |
+| `character.status.update` | lab-lounge | V2 | キャラ内部状態（7 状態）→ `/status` dashboard |
+| `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
+| `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成） |
+
+> `stream_idx` は C2 が採番する専権フィールドで、Envelope には含めない（G-1）。
 
 ---
 
@@ -35,6 +65,7 @@ Nautilus V2 ──(query_timeline: 反省会/企画)◄─── Coral Chronicle
 | パス | 内容 |
 |------|------|
 | [`docs/architecture.md`](docs/architecture.md) | サービス全体像・イベントフロー・通信方針 |
+| [`docs/diagrams/`](docs/diagrams/) | **draw.io 図**（統合全体図 / イベントライフサイクル / L2・C2・V2 内部構造 の 5 枚） |
 | [`docs/design/`](docs/design/) | **詳細設計ドキュメント**（system / lab-lounge / coral-chronicle / nautilus-v2） |
 | [`docs/plan/`](docs/plan/) | **スプリント計画**（walking-skeleton / real-e2e / grounded-e2e） |
 | [`docs/kb/`](docs/kb/) | **seed corpus**（RAG 用 Markdown 文書の真実源 / 6 文書） |
@@ -51,10 +82,10 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 
 ### Step 1 — インフラ起動（Redis Streams のみ）
 
-> **現在の状態** (2026-04-12):
-> Walking Skeleton (Step 1-6) + Real E2E (Phase 1-5) + Grounded E2E v1 (RAG) + **Axis A** (マルチキャラクター) + **Axis B** (配信演出・会話基盤) + **Axis C** (意味検索・会話メモリ) まで実装済み。
-> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が C2 の意味検索 (sqlite-vec + Voyage AI) を使った RAG 応答を返せる。
-> テスト: L2 **586 passed** / C2 **121 passed** / V2 35 passed。
+> **現在の状態** (2026-05-25):
+> Walking Skeleton (Step 1-6) + Real E2E (Phase 1-5) + Grounded E2E v1 (RAG) + **Axis A〜D** (マルチキャラクター / 配信演出 / 意味検索・会話メモリ / Agent 自律化) + **Phase 0.5 系列** (挙手制自発介入・CharacterStatusManager・bubble 3 系統分離・SSE→WebSocket 移行・実走品質改善) まで実装済み。
+> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が C2 の意味検索 (sqlite-vec + Voyage AI) を使った RAG 応答を返し、V2 が OBS overlay に字幕・吹き出し・キャラ状態を WebSocket で配信する。
+> テスト: L2 **1082 passed** / C2 **121 passed** / V2 **101 passed**。
 
 #### 前提
 
@@ -62,10 +93,10 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 - 全リポジトリを同じ親ディレクトリに clone 済みであること
 
 ```bash
-git clone https://github.com/aibyss/aibyss-lab-lounge
-git clone https://github.com/aibyss/aibyss-coral-chronicle
-git clone https://github.com/aibyss/aibyss-nautilus-v2
-git clone https://github.com/aibyss/aibyss-workspace
+git clone https://github.com/think-ai-lab/aibyss-lab-lounge
+git clone https://github.com/think-ai-lab/aibyss-coral-chronicle
+git clone https://github.com/think-ai-lab/aibyss-nautilus-v2
+git clone https://github.com/think-ai-lab/aibyss-workspace
 ```
 
 #### 1. 環境変数ファイルを用意する
