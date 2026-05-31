@@ -14,40 +14,21 @@
 
 ## 2. 二層アーキテクチャ
 
-```
-  ┌──────────────────────────────────────────────────────────▶ 書き込み元
-  │  Coral Chronicle                             Lab Lounge / Nautilus V2 / 外部
-  │
-  │  ┌──────────────────────────────────────┐
-  │  │  Layer 1: RAW store                  │
-  │  │  append-only / 不変 / 正史           │ ◄── append_event()
-  │  │                                      │
-  │  │  - utterance.final                   │
-  │  │  - llm.final                         │
-  │  │  - tts.done                          │
-  │  │  - metric.*                          │
-  │  │  - comment.ingested                  │
-  │  │  - highlight.created                 │
-  │  │  - mod.action                        │
-  │  │  - hud.caption                       │
-  │  │  - （その他 Event Envelope 準拠）    │
-  │  └──────────────────────────────────────┘
-  │              │
-  │    非同期 Derivers（再生成可能）
-  │              ▼
-  │  ┌──────────────────────────────────────┐
-  │  │  Layer 2: Derived Views              │ ◄── upsert_note()
-  │  │  再生成可能 / 編集可                 │
-  │  │                                      │
-  │  │  - NOTE（要約・反省・決定事項）       │
-  │  │  - Index（全文/ベクトル検索用）      │
-  │  │  - Embeddings                        │
-  │  │  - topic clusters（将来）            │
-  │  │  - ハイライトカード                  │
-  │  └──────────────────────────────────────┘
-  │
-  └──────────────────────────────────────────────────────────▶ 読み出し先
-                                              Lab Lounge (RAG) / Nautilus V2 (反省会)
+```mermaid
+flowchart TD
+    Writers["書き込み元<br/>Lab Lounge / Nautilus V2 / 外部"]
+    Readers["読み出し先<br/>Lab Lounge (RAG) / Nautilus V2 (反省会)"]
+
+    subgraph CC["Coral Chronicle"]
+        L1["Layer 1: RAW store<br/>append-only / 不変 / 正史<br/><br/>- utterance.final<br/>- llm.final<br/>- tts.done<br/>- metric.*<br/>- comment.ingested<br/>- highlight.created<br/>- mod.action<br/>- hud.caption<br/>- （その他 Event Envelope 準拠）"]
+        L2["Layer 2: Derived Views<br/>再生成可能 / 編集可<br/><br/>- NOTE（要約・反省・決定事項）<br/>- Index（全文/ベクトル検索用）<br/>- Embeddings<br/>- topic clusters（将来）<br/>- ハイライトカード"]
+        L1 -->|非同期 Derivers（再生成可能）| L2
+    end
+
+    Writers -->|append_event| L1
+    Writers -->|upsert_note| L2
+    L1 --> Readers
+    L2 --> Readers
 ```
 
 ---
@@ -342,20 +323,22 @@ Response:
 
 RAW に積まれたイベントを元に、NOTE や Index を非同期に生成するワーカー群。
 
-```
-  RAW store
-      │
-      ├──► Summary Deriver    ──► NOTE (type: "summary")
-      │    （配信回や会話ターンのまとめ）
-      │
-      ├──► FAQ Deriver        ──► NOTE (type: "faq")
-      │    （繰り返し質問を FAQ カード化）
-      │
-      ├──► Topic Deriver      ──► NOTE (type: "topic")
-      │    （話題クラスタを生成・更新）   [将来]
-      │
-      └──► Embedding Deriver  ──► Index（ベクトル DB）
-           （retrieve API の検索バックエンド）
+```mermaid
+flowchart LR
+    RAW["RAW store"]
+    Summary["Summary Deriver<br/>（配信回や会話ターンのまとめ）"]
+    FAQ["FAQ Deriver<br/>（繰り返し質問を FAQ カード化）"]
+    Topic["Topic Deriver<br/>（話題クラスタを生成・更新）   [将来]"]
+    Embedding["Embedding Deriver<br/>（retrieve API の検索バックエンド）"]
+    NoteSummary["NOTE (type: \"summary\")"]
+    NoteFAQ["NOTE (type: \"faq\")"]
+    NoteTopic["NOTE (type: \"topic\")"]
+    Index["Index（ベクトル DB）"]
+
+    RAW --> Summary --> NoteSummary
+    RAW --> FAQ --> NoteFAQ
+    RAW --> Topic --> NoteTopic
+    RAW --> Embedding --> Index
 ```
 
 **設計原則**:

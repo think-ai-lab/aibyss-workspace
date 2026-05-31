@@ -1,56 +1,30 @@
 # Architecture — A.I.byss Suite
 
-> v0.1 (2026-03-02) — 暫定。実装が進んだら更新する。
+> v0.2 (2026-05-25) — Walking Skeleton 〜 Axis A〜D 〜 Phase 0.5 系列の実装状況に合わせて更新。
+> 全体像の編集可能な図: [`diagrams/aibyss-suite-integration.drawio`](diagrams/aibyss-suite-integration.drawio) ・
+> 一発話のイベントライフサイクル: [`diagrams/event-lifecycle.drawio`](diagrams/event-lifecycle.drawio)
 
 ---
 
 ## 1. 全体像
 
-A.I.byss Suite は、音声対話型 AI アシスタントのためのツール群です。  
-Lab Lounge が runtime の中心として動作し、**Event Bus** 経由で Coral Chronicle・Nautilus V2 に状態を伝播します。
+A.I.byss Suite は、音声対話型 AI（AITuber 配信）のためのツール群です。
+**Lab Lounge (L2)** が runtime の中心として動作し、**Event Bus（Redis Streams）** 経由で
+**Coral Chronicle (C2)** に正史を残し、**Nautilus V2 (V2)** が HUD を描画します。
 
-※ 音声そのもの（PCM/WAV 等）はイベントに載せず、OS の音声デバイス / ファイル参照など **別経路（out-of-band）** で扱います。
+※ 音声そのもの（PCM/WAV 等）はイベントに載せず、OS の音声デバイス / ファイル参照など
+**別経路（out-of-band）** で扱います。イベントには `audio_url` 等の参照のみが載ります。
 
-```
-
-User speaks / types
-│
-▼
-┌─────────────────────┐
-│    Lab Lounge       │  publish: utterance.final / llm.final
-│                     │           tts.done / metric.* など
-│─────────────────────│
-│  STT (ASR)          │
-│  LLM inference      │
-│  TTS synthesis      │
-│  Tool calls         │
-│  Turn management    │
-└──────────┬──────────┘
-│ events
-▼
-┌──────────────────────────────────────────────────────────┐
-│                       Event Bus                          │
-│        (Redis Streams / NATS / 暫定: in-process)         │
-└──────────────────┬────────────────────┬─────────────────┘
-│                    │
-subscribe  │                    │  subscribe
-▼                    ▼
-┌───────────────────────────┐  ┌────────────────────────┐
-│    Coral Chronicle        │  │     Nautilus V2        │
-│                           │  │                        │
-│───────────────────────────│  │────────────────────────│
-│  ┌───────────────────┐    │  │  OBS / HUD Overlay     │
-│  │  RAW store        │    │  │  caption / chat / state │
-│  │  (append-only)    │    │  │                        │
-│  └───────────────────┘    │  │  publish(任意):         │
-│  ┌───────────────────┐    │  │  hud.caption            │
-│  │  Derivers (将来)  │    │  │  highlight.* / mod.*    │
-│  │  NOTE / Index /   │    │  │  (操作/表示状態の記録)  │
-│  │  Embeddings       │    │  └────────────────────────┘
-│  └───────────────────┘    │
-│  Ingest / Search / Replay │
-└───────────────────────────┘
-
+```mermaid
+flowchart TD
+    U["User（発話 / テキスト）"] --> L2["Lab Lounge (L2)<br/>STT → ルーティング → LLM → TTS<br/>挙手/Dispatcher・MCPツール・CharacterStatusManager"]
+    L2 -->|OBS WebSocket（pose/emotion）| OBS["OBS Studio（立ち絵）"]
+    L2 -->|XADD events| BUS["Event Bus — Redis Streams<br/>aibyss:events"]
+    L2 -.->|HTTP GET /retrieve（RAG 参照）| C2
+    BUS -->|XREADGROUP cg-c2| C2["Coral Chronicle (C2)<br/>raw_events（append-only）+ embeddings / vec<br/>意味検索 / timeline / RAG"]
+    BUS -->|XREADGROUP cg-v2| V2["Nautilus V2 (V2)<br/>tts.done → hud.caption<br/>WebSocket /ws で broadcast"]
+    V2 -->|XADD hud.caption| BUS
+    V2 -->|WebSocket| BR["Browser / OBS overlay<br/>（8 sources + dashboard）"]
 ```
 
 ---
@@ -59,107 +33,120 @@ subscribe  │                    │  subscribe
 
 | 識別子 | リポジトリ | 主な責務 |
 |--------|-----------|---------|
-| **L2** | `aibyss-lab-lounge` | 音声/テキスト入力受付・STT(ASR)・LLM 推論・TTS 合成・ツール呼び出し・会話ターン管理・イベント発行（runtime 中心） |
-| **C2** | `aibyss-coral-chronicle` | Event ingest・append-only RAW 永続化（正史）・索引/検索・リプレイ。将来: Derivers（NOTE/Embedding/集計） |
-| **V2** | `aibyss-nautilus-v2` | OBS/HUD 可視化。Event Bus を購読して字幕・チャット・状態を表示。必要に応じて操作イベント（highlight/mod）や表示状態イベント（hud.caption）を発行 |
+| **L2** | `aibyss-lab-lounge` | 音声/テキスト入力・STT・キャラクター ルーティング・LLM 推論（OpenAI/Gemini/Anthropic）・TTS 合成（VOICEVOX/VOICEPEAK/Edge）・MCP ツール（Agent モード）・挙手制自発介入（Dispatcher）・CharacterStatusManager・OBS 立ち絵連携・イベント発行（runtime 中心） |
+| **C2** | `aibyss-coral-chronicle` | Event ingest・append-only RAW 永続化（正史 / `stream_idx` 採番）・意味検索（sqlite-vec + Voyage AI）・Embedding Deriver・`/timeline`・`/retrieve`・`/retrieve/recent`（L2 への RAG 提供） |
+| **V2** | `aibyss-nautilus-v2` | Event Bus 購読・`tts.done` から `hud.caption` 生成・OBS overlay（字幕 / 吹き出し / キャラ状態）への WebSocket broadcast。【将来構想】コメント潮流分析・モデレーション |
 
-> **Coral Chronicle RAW store** は独立したサービスではなく、Coral Chronicle 内部の append-only ストレージ層です。
+> **Coral Chronicle RAW store** は独立したサービスではなく、C2 内部の append-only ストレージ層です。
+> `stream_idx`（全体順序キー）は C2 が採番する専権フィールドで、L2/V2 は Envelope に含めません（G-1）。
 
 ---
 
 ## 3. イベントフロー（典型的な一発話）
 
-「発話→応答→読み上げ」の最小ターンを、イベントの観点で表します。
+「発話→検索→応答→読み上げ→字幕」の最小ターンを、イベントの観点で表します。
+（詳細な時系列は [`diagrams/event-lifecycle.drawio`](diagrams/event-lifecycle.drawio) 参照）
 
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant L2 as Lab Lounge
+    participant Bus as Redis Streams
+    participant C2 as Coral Chronicle
+    participant V2 as Nautilus V2
+    participant BR as Browser / OBS
+    U->>L2: 発話（音声 / out-of-band）
+    L2->>Bus: utterance.final
+    Bus->>C2: RAW append（stream_idx 採番）
+    Bus->>V2: 購読
+    L2->>C2: GET /retrieve（RAG 参照、必要時）
+    C2-->>L2: results
+    L2->>Bus: llm.final（進捗は bubble.update / character.status.update）
+    Bus->>C2: RAW append
+    Bus->>V2: 購読 → WebSocket で吹き出し・状態更新
+    L2->>Bus: tts.done（音声は out-of-band、立ち絵は OBS WebSocket）
+    Bus->>C2: RAW append
+    Bus->>V2: buildHudCaption()
+    V2->>Bus: hud.caption
+    Bus->>C2: RAW append
+    V2->>BR: WebSocket /ws（字幕表示）
 ```
 
-User speaks
-│
-▼
-[Lab Lounge] STT (ASR)
-├── publish: utterance.final ─────────► (Bus) ─► [Coral Chronicle] RAW append
-│                                     (Bus) ─► [Nautilus V2] 字幕/状態を更新
-│                                                   └─(任意) publish: hud.caption
-▼
-[Lab Lounge] LLM 推論
-├── publish: llm.final ───────────► (Bus) ─► [Coral Chronicle] RAW append
-│                                     (Bus) ─► [Nautilus V2] 表示を更新
-│                                                   └─(任意) publish: hud.caption
-▼
-[Lab Lounge] TTS 合成
-├── publish: tts.done ────────────► (Bus) ─► [Coral Chronicle] RAW append（音声参照など）
-│                                     (Bus) ─► [Nautilus V2] 状態表示を更新
-│                                                   └─(任意) publish: hud.caption
-▼
-User hears audio  （音声は out-of-band）
+### イベント taxonomy（現行）
 
-````
+| type | source | consumer | 用途 |
+|------|--------|----------|------|
+| `utterance.final` | lab-lounge | C2 | STT 確定テキスト |
+| `llm.final` | lab-lounge | C2 | LLM 応答（model / token / RAG メタ / character） |
+| `tts.done` | lab-lounge | C2 / V2 | 音声合成完了（audio_url / duration / voice） |
+| `bubble.update` | lab-lounge | V2 | OBS 吹き出し（category: speech_status / speech_content / raisehand） |
+| `character.status.update` | lab-lounge | V2 | キャラ内部状態 7 値（READY/THINKING/TOOL_CALLING/RAISEHAND/RAISEHAND_PROGRESSING/RAISEHAND_READY/TALKING） |
+| `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
+| `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成・スキーマ検証 G-6） |
 
 **補足**
-- Lab Lounge は各ステップでレイテンシ等を計測し、`metric.*` イベントを publish できます（評価専用サービスではありません）。
-- Coral Chronicle は RAW 保存のほか、将来的に Derivers（NOTE/Embedding/集計）を非同期生成します。
-- Nautilus V2 は購読専用が基本ですが、操作の監査やリプレイ用途のために `hud.caption` を出す設計も可能です（v0.1では「任意」）。
+- L2 は各ステップでレイテンシ等を計測でき、`llm.final.payload` に `retrieval_latency_ms` 等を載せます。
+- C2 は RAW 保存後、`utterance.final` / `llm.final` を対象に Embedding Deriver が非同期で埋め込みを生成します。
+- V2 は購読が基本ですが、`hud.caption` を発行し直す（C2 にも字幕履歴が残る）点が v0.1 から確定しました。
 
 ---
 
 ## 4. Event Envelope
 
-全イベントは `specs/event-envelope-0.1.schema.json` のスキーマに準拠します。
+全イベントは [`../specs/event-envelope-0.1.schema.json`](../specs/event-envelope-0.1.schema.json) のスキーマに準拠します。
 
 v0.1 スキーマの要点：
 - `event_id` は **UUID (v4/v7) または ULID**（`oneOf` で両形式を許容）
-- `source` は **文字列**（送信元サービス識別子）
+- `source` は **文字列**（送信元サービス識別子。例: `lab-lounge` / `nautilus-v2`）
 - `links` は **UUID または ULID の配列**（関連 event_id。重複不可）
 - エンベロープ直下は `additionalProperties: false`（未定義キーは受け付けない）
+- `payload` は type ごとに自由（open-ended）。新フィールド追加でスキーマ改訂は不要
 
 ```jsonc
 {
   "ver": "0.1",
   "event_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6", // UUID
-  "ts": "2026-03-02T10:00:01.123Z",                  // ISO 8601 / UTC
+  "ts": "2026-05-25T10:00:01.123Z",                  // ISO 8601 / UTC
   "stream_id": "stream-voice-001",
-  "session_id": "sess-20260302-abc",
+  "session_id": "sess-20260525-abc",
   "trace_id": "4bf92f35-77b3-4da6-a3ce-929d0e0e4736", // UUID
   "type": "utterance.final",                         // <domain>.<action> 形式
-  "source": "lab-lounge",                            // 送信元サービス識別子（文字列）
+  "source": "lab-lounge",
   "payload": { /* type ごとに異なる */ },
 
-  "seq": 1,                                          // 任意: 0以上の整数
-  "links": [
-    "b2c1f1a6-3d38-4b0b-9d7a-0fd1a7d3b0dd"
-  ]
+  "seq": 1,                                          // 任意: 0以上の整数（publisher ローカル）
+  "links": ["b2c1f1a6-3d38-4b0b-9d7a-0fd1a7d3b0dd"]  // 任意: 因果リンク
 }
-````
+```
 
-**seq の運用メモ（v0.1の推奨解釈）**
+**seq / 全体順序の運用メモ**
+- `seq` は「publisher（source）側の補助番号」です。**システム全体の並びには使いません**。
+- 全体順序は C2 が採番する `stream_idx` を基準にします（Event Bus は順不同になりうるため）。
 
-* `seq` は「**publisher（source）側の連番**」として扱うのが安全です（例: `(session_id, source)` 内で単調増加）。
-* システム全体の並び替えは `ts` と `event_id` を基準に復元します（Event Bus は順不同の可能性があるため）。
-
-詳細スキーマ → [`../specs/event-envelope-0.1.schema.json`](../specs/event-envelope-0.1.schema.json)
-サンプル → [`../specs/examples/`](../specs/examples/)
-詳細設計 → [`./design/`](./design/) （system.md / lab-lounge.md / coral-chronicle.md / nautilus-v2.md）
+サンプル → [`../specs/examples/`](../specs/examples/) ／ 詳細設計 → [`./design/`](./design/)
 
 ---
 
 ## 5. サービス間通信方針
 
-| 種別      | 用途           | 手段                              |
-| ------- | ------------ | ------------------------------- |
-| 非同期イベント | ストリーム状態遷移・通知 | Event Bus（上記スキーマ）               |
-| 同期 API  | 設定取得・管理操作    | REST（OpenAPI 仕様は各リポ `docs/` 以下） |
-| バルク転送   | 音声ファイル・実験データ | オブジェクトストレージ直接（S3 / MinIO 予定―開発環境は MinIO を Docker で起動）    |
+| 種別 | 用途 | 手段 |
+|------|------|------|
+| 非同期イベント | サービス間の状態遷移・通知 | **Event Bus = Redis Streams**（`aibyss:events`、Consumer Group `cg-c2` / `cg-v2`） |
+| 同期 API | RAG 参照・タイムライン取得 | **REST / HTTP**（L2 → C2 の `GET /retrieve`・`/retrieve/recent`・`/timeline`） |
+| HUD 配信 | 字幕・吹き出し・キャラ状態のブラウザ反映 | **WebSocket**（V2 → ブラウザ overlay、`/ws`。旧 SSE は Phase 0.5-L で廃止） |
+| 立ち絵制御 | キャラの pose/emotion 切替 | **OBS WebSocket**（L2 → OBS Studio） |
+| バルク転送 | 音声ファイル・実験データ | out-of-band（現状はローカルファイル参照。将来: オブジェクトストレージ） |
+
+> Redis は `aibyss-workspace/docker-compose.yml` で起動します（AOF 永続化、ポート 6379）。
 
 ---
 
 ## 6. 未決事項 (TBD)
 
-* Event Bus 実装の確定（Redis Streams vs NATS vs その他）― 確定後は Docker Compose で起動（詳細は `design/system.md` § 5.6）
-* 認証・認可の境界設計
-* マルチテナント / セッション分離の方針
-* Coral Chronicle RAW の保持期間ポリシー
-* Coral Chronicle Derivers の実行タイミング（同期 ingest 時 vs 非同期バッチ）
-* Nautilus V2 の操作イベント（`highlight.*` / `mod.*`）の payload 設計
-* v0.2以降の拡張案：
-  * `source` を object（app/node/pid/version 等）へ拡張
-  * `links` を役割付き（parent/caused_by/related）へ拡張
+- `trace_id` を W3C Trace Context（traceparent）へ揃える（G-7）
+- 認証・認可の境界設計
+- マルチテナント / セッション分離の方針
+- Coral Chronicle RAW の保持期間ポリシー
+- バルク転送のオブジェクトストレージ（S3 / MinIO 等）導入
+- Nautilus V2 のコメント潮流分析・モデレーション（`highlight.*` / `mod.*` イベント）の payload 設計
+- v0.2 以降の Envelope 拡張案: `source` を object 化 / `links` を役割付き（parent/caused_by/related）へ

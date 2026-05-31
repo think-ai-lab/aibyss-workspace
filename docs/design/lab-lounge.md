@@ -14,44 +14,29 @@
 
 ## 2. パイプライン全体構造
 
-```
-  [マイク]
-      │
-      ▼
-  ┌──────────────────────────────────────────────────┐
-  │  Lab Lounge Pipeline                             │
-  │                                                  │
-  │  ┌─────────┐                                     │
-  │  │   VAD   │  発話区間の検出（ローカル）           │
-  │  └────┬────┘                                     │
-  │       │ audio segment                            │
-  │       ▼                                          │
-  │  ┌─────────┐                                     │
-  │  │   STT   │  音声→テキスト（ローカル優先）       │
-  │  └────┬────┘                                     │
-  │       │ utterance.final (emit)                   │
-  │       ▼                                          │
-  │  ┌──────────────┐     ┌──────────────────┐       │
-  │  │   Router     │────►│  RAG（任意実行）  │       │
-  │  │  担当AI決定  │     │  Coral Chronicle  │       │
-  │  └──────┬───────┘     │  Web search      │       │
-  │         │             └────────┬─────────┘       │
-  │         │  担当 + コンテキスト │                  │
-  │         ▼                      ▼                  │
-  │  ┌──────────────────────────────────────┐         │
-  │  │   LLM Caller（外部 API）              │         │
-  │  │   通常: 1 AI が返答                   │         │
-  │  │   素材収集: 複数 AI → 最終整形 1 回  │         │
-  │  └──────────────┬───────────────────────┘         │
-  │                 │ llm.final (emit)                 │
-  │                 ▼                                  │
-  │  ┌──────────────────┐                             │
-  │  │   TTS（ローカル）│                             │
-  │  └──────────────────┘                             │
-  │                 │ tts.done (emit)                  │
-  │                 ▼                                  │
-  │           [スピーカー]                             │
-  └──────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    Mic["マイク"]
+    Speaker["スピーカー"]
+
+    subgraph Pipeline["Lab Lounge Pipeline"]
+        VAD["VAD<br/>発話区間の検出（ローカル）"]
+        STT["STT<br/>音声→テキスト（ローカル優先）"]
+        Router["Router<br/>担当AI決定"]
+        RAG["RAG（任意実行）<br/>Coral Chronicle<br/>Web search"]
+        LLM["LLM Caller（外部 API）<br/>通常: 1 AI が返答<br/>素材収集: 複数 AI → 最終整形 1 回"]
+        TTS["TTS（ローカル）"]
+
+        VAD -->|audio segment| STT
+        STT -->|utterance.final （emit）| Router
+        Router -->|担当 ＋ コンテキスト| RAG
+        Router --> LLM
+        RAG --> LLM
+        LLM -->|llm.final （emit）| TTS
+    end
+
+    Mic --> VAD
+    TTS -->|tts.done （emit）| Speaker
 ```
 
 ---
@@ -99,12 +84,14 @@
 - トリガー例: 過去の会話を参照する質問 / 固有名詞が含まれる質問
 
 **RAG フロー：**
-```
-1. utterance テキストをそのまま q パラメータとして
-   Coral Chronicle GET /retrieve?q=<text>&budget_ms=600 に問い合わせ
-   （embedding 化は C2 側で行い、Index 構築と同一モデルで整合を取る）
-   └─ タイムアウト（600 ms）→ RAG スキップ、LLM をそのまま呼び出し
-2. 上位 K 件のコンテキストを LLM プロンプトに注入
+```mermaid
+flowchart TD
+    Q["1. utterance テキストをそのまま q パラメータとして<br/>Coral Chronicle GET /retrieve?q=&lt;text&gt;&amp;budget_ms=600 に問い合わせ<br/>（embedding 化は C2 側で行い、Index 構築と同一モデルで整合を取る）"]
+    Inject["2. 上位 K 件のコンテキストを LLM プロンプトに注入"]
+    Skip["RAG スキップ、LLM をそのまま呼び出し"]
+
+    Q -->|タイムアウト（600 ms）| Skip
+    Q --> Inject
 ```
 
 > **TBD（v0.2）**: embedding をクライアント（L2）側で計算して渡す形式への拡張も検討候補。
@@ -148,18 +135,32 @@
 
 **原則：どこかが失敗しても会話は止めない。**
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│ フォールバック ツリー                                         │
-│                                                             │
-│ VAD 失敗       → 一定時間後に再試行                          │
-│ STT 失敗       → ターンをスキップし「もう一度話してください」 │
-│ RAG タイムアウト → RAG なしで LLM 呼び出し                   │
-│ Web 検索失敗   → Coral Chronicle 結果のみで LLM 呼び出し                  │
-│ LLM 失敗(1回) → 別モデルにフォールバック（TBD）              │
-│ LLM 失敗(全滅) → 「少し待ってください」定型応答              │
-│ TTS 失敗       → テキスト結果は Coral Chronicle に保存、音声は省略        │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    Root["フォールバック ツリー"]
+    VAD["VAD 失敗"]
+    STT["STT 失敗"]
+    RAG["RAG タイムアウト"]
+    Web["Web 検索失敗"]
+    LLM1["LLM 失敗（1回）"]
+    LLMall["LLM 失敗（全滅）"]
+    TTS["TTS 失敗"]
+
+    Root --> VAD
+    Root --> STT
+    Root --> RAG
+    Root --> Web
+    Root --> LLM1
+    Root --> LLMall
+    Root --> TTS
+
+    VAD -->|→| VADr["一定時間後に再試行"]
+    STT -->|→| STTr["ターンをスキップし「もう一度話してください」"]
+    RAG -->|→| RAGr["RAG なしで LLM 呼び出し"]
+    Web -->|→| Webr["Coral Chronicle 結果のみで LLM 呼び出し"]
+    LLM1 -->|→| LLM1r["別モデルにフォールバック（TBD）"]
+    LLMall -->|→| LLMallr["「少し待ってください」定型応答"]
+    TTS -->|→| TTSr["テキスト結果は Coral Chronicle に保存、音声は省略"]
 ```
 
 全フォールバック発動は `metric.latency` に `ok: false` で記録する。

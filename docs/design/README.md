@@ -15,11 +15,12 @@
 
 ## 読む順序
 
-```
-system.md   ← まずここ（全員が前提とするインターフェース定義）
-    ├── lab-lounge.md
-    ├── coral-chronicle.md
-    └── nautilus-v2.md
+```mermaid
+flowchart TD
+    SYS["system.md<br/>まずここ（全員が前提とするインターフェース定義）"]
+    SYS --> LL["lab-lounge.md"]
+    SYS --> CC["coral-chronicle.md"]
+    SYS --> NV["nautilus-v2.md"]
 ```
 
 ## 設計の改訂ルール

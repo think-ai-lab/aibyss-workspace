@@ -1,0 +1,133 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="lab-lounge-internals" name="L2 内部構造">
+    <mxGraphModel dx="1200" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="880" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="L2 — aibyss-lab-lounge 内部構造（会話ランタイム）" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="16" width="640" height="26" as="geometry" />
+        </mxCell>
+
+        <mxCell id="gA" value="run_loop（連続ループ）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef6ff;strokeColor=#1f6feb;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="60" width="300" height="500" as="geometry" />
+        </mxCell>
+        <mxCell id="gB" value="run_pipeline() / LangGraph StateGraph" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f3fff3;strokeColor=#2da44e;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="380" y="60" width="340" height="540" as="geometry" />
+        </mxCell>
+        <mxCell id="gC" value="Dispatcher 状態機械" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff6ef;strokeColor=#bf8700;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="600" width="330" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="gD" value="CharacterStatusManager（7 状態 → character.status.update）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#faf3ff;strokeColor=#8250df;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="380" y="620" width="590" height="230" as="geometry" />
+        </mxCell>
+
+        <mxCell id="a_wake" value="Wake backend&#10;porcupine / keyboard / speech / bg-continuous" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="100" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="a_rec" value="audio_io 録音 + VAD（webrtc / rms）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="170" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="a_stt" value="STT（OpenAI Whisper / faster-whisper / sherpa-onnx）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="230" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="a_router" value="router（wake hint → 文字列一致 → LLM router → default）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="290" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="a_disp" value="Dispatcher（応答可否・挙手・承認判定）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="360" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="a_pipe" value="run_pipeline() 実行 →" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fffbe6;strokeColor=#bf8700;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="420" width="260" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="a_play" value="audio_io 再生 + OBS 立ち絵 pose/emotion 同期" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="480" width="260" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ea1" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_wake" target="a_rec"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea2" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_rec" target="a_stt"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea3" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_stt" target="a_router"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea4" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_router" target="a_disp"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea5" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_disp" target="a_pipe"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea6" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="a_pipe" target="a_play"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ea7" value="次ターンへ" style="endArrow=block;html=1;strokeColor=#1f6feb;dashed=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="a_play" target="a_wake"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="20" y="505" /><mxPoint x="20" y="125" /></Array></mxGeometry></mxCell>
+
+        <mxCell id="b_u" value="utterance.final 発行（seq=0）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="100" width="300" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_ret" value="retrieval — CompositeRetriever&#10;LocalRetriever(seed corpus) + C2Retriever(HTTP /retrieve)&#10;RRF merge ※L2_ENABLE_RAG / L2_USE_C2_RETRIEVER" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
+          <mxGeometry x="400" y="155" width="300" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="b_gen" value="generation — LangGraph&#10;simple LLM node ｜ ReAct agent（L2_ENABLE_TOOLS）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
+          <mxGeometry x="400" y="245" width="300" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="b_tools" value="MCP tools — ask_character / web_search / retrieve_memory" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="320" width="300" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="b_llm" value="llm.final 発行（seq=1、rag_used / answer_mode 付与）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="380" width="300" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="b_tts" value="TTS 合成 — VOICEVOX / VOICEPEAK / Edge TTS（chunk 再生）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="440" width="300" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="b_ttsd" value="tts.done 発行（seq=2）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="500" width="300" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_bub" value="処理中に bubble.update を逐次発行&#10;（speech_status / speech_content）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff8e6;strokeColor=#d4a72c;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="400" y="548" width="300" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="eb1" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="b_u" target="b_ret"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eb2" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="b_ret" target="b_gen"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eb3" value="tool 実行時" style="endArrow=block;html=1;strokeColor=#999999;dashed=1;fontSize=10;" edge="1" parent="1" source="b_gen" target="b_tools"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eb4" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="b_gen" target="b_llm"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="370" y="273" /><mxPoint x="370" y="400" /></Array></mxGeometry></mxCell>
+        <mxCell id="eb5" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="b_llm" target="b_tts"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eb6" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="b_tts" target="b_ttsd"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eab" value="run_pipeline()" style="endArrow=block;html=1;strokeColor=#bf8700;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="a_pipe" target="b_u"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="c_idle" value="IDLE" style="ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;" vertex="1" parent="1">
+          <mxGeometry x="60" y="700" width="90" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="c_resp" value="RESPONDING" style="ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;" vertex="1" parent="1">
+          <mxGeometry x="230" y="650" width="110" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="c_hand" value="HANDRAISING" style="ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;" vertex="1" parent="1">
+          <mxGeometry x="230" y="760" width="110" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="ec1" value="wake/承認→応答" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;" edge="1" parent="1" source="c_idle" target="c_resp"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec2" value="完了" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;dashed=1;" edge="1" parent="1" source="c_resp" target="c_idle"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec3" value="挙手検知" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;" edge="1" parent="1" source="c_idle" target="c_hand"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec4" value="却下/lapse" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;dashed=1;" edge="1" parent="1" source="c_hand" target="c_idle"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec5" value="承認" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;" edge="1" parent="1" source="c_hand" target="c_resp"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="d_ready" value="READY" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="690" width="80" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="d_think" value="THINKING" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="520" y="650" width="90" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="d_tool" value="TOOL_CALLING" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="650" y="650" width="110" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="d_talk" value="TALKING" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="810" y="690" width="80" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="d_rp" value="RAISEHAND_PROGRESSING" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="500" y="775" width="170" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="d_rr" value="RAISEHAND_READY" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="720" y="775" width="140" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="ed1" value="" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_ready" target="d_think"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed2" value="tool" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_think" target="d_tool"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed3" value="" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_tool" target="d_talk"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed4" value="" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_think" target="d_talk"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed5" value="完了" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;dashed=1;" edge="1" parent="1" source="d_talk" target="d_ready"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="850" y="850" /><mxPoint x="440" y="850" /></Array></mxGeometry></mxCell>
+        <mxCell id="ed6" value="挙手" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_ready" target="d_rp"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed7" value="BG LLM 完了" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_rp" target="d_rr"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed8" value="承認" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_rr" target="d_talk"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

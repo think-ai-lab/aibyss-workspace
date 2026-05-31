@@ -14,45 +14,32 @@
 
 ## 2. 全体構造
 
-```
-  外部プラットフォーム（YouTube / Twitch 等）
-      │ コメントストリーム
-      ▼
-  ┌──────────────────────────────────────────────────────┐
-  │  Nautilus V2                                         │
-  │                                                      │
-  │  ┌─────────────────┐     ┌──────────────────────┐   │
-  │  │ Comment Ingester│────►│  Fast Lane           │   │
-  │  │ （取り込み・     │     │  (数百ms〜数秒)      │   │
-  │  │   文脈リンク付与）     │  流速/語バースト/偏り │   │
-  │  └─────────────────┘     │  急なネガティブ増     │   │
-  │          │               └──────────┬───────────┘   │
-  │          │                          │               │
-  │          │               ┌──────────▼───────────┐   │
-  │          └──────────────►│  Deep Lane           │   │
-  │                          │  (数十秒〜数分)      │   │
-  │       Event Bus から      │  embedding clustering │   │
-  │       utterance.final    │  重要コメント抽出     │   │
-  │       llm.final 等を購読 │  後追い要約          │   │
-  │                          └──────────┬───────────┘   │
-  │                                     │               │
-  │  ┌──────────────────────┐           │               │
-  │  │  Moderation Engine   │◄──────────┘               │
-  │  │  (4 段階制御)        │                           │
-  │  └──────────────────────┘                           │
-  │          │                                           │
-  │          ▼                                           │
-  │  ┌───────────────────┐    publish: hud.caption       │
-  │  │  HUD / UI Layer   │──────────────────────────►   │
-  │  │  Web アプリ       │    publish: highlight.created  │
-  │  │  チャット UI      │    publish: mod.action        │
-  │  └───────────────────┘    publish: comment.ingested  │
-  │                                                      │
-  └──────────────────────────────────────────────────────┘
-          ▲               │
-          │ query         │ write (notes / audit)
-          ▼               ▼
-         Coral Chronicle
+```mermaid
+flowchart TD
+    EXT["外部プラットフォーム（YouTube / Twitch 等）"]
+    EXT -->|コメントストリーム| CI
+
+    subgraph V2["Nautilus V2"]
+        CI["Comment Ingester<br/>（取り込み・文脈リンク付与）"]
+        SUB["Event Bus から utterance.final<br/>llm.final 等を購読"]
+        FL["Fast Lane<br/>(数百ms〜数秒)<br/>流速/語バースト/偏り<br/>急なネガティブ増"]
+        DL["Deep Lane<br/>(数十秒〜数分)<br/>embedding clustering<br/>重要コメント抽出<br/>後追い要約"]
+        ME["Moderation Engine<br/>(4 段階制御)"]
+        HUD["HUD / UI Layer<br/>Web アプリ<br/>チャット UI"]
+        PUB["publish: hud.caption<br/>publish: highlight.created<br/>publish: mod.action<br/>publish: comment.ingested"]
+
+        CI --> FL
+        CI --> DL
+        FL --> DL
+        DL --> ME
+        ME --> HUD
+        SUB -.-> CI
+        HUD --> PUB
+    end
+
+    CC["Coral Chronicle"]
+    CC -->|query| V2
+    V2 -->|"write （notes / audit）"| CC
 ```
 
 ---
@@ -103,20 +90,18 @@
 
 誤爆を最小化するため、段階を踏む。**最終削除はヒューマンインザループ前提**。
 
-```
-Stage 1: HUD 上で非表示（配信者の視野から除く、配信には影響なし）
-           │ 確度低〜中：自動
-           ▼
-Stage 2: 保留キュー（承認待ち）
-           │ 確度中：自動提案 → 配信者が承認
-           ▼
-Stage 3: 自動非表示 / タイムアウト（高確度スパム等）
-           │ 確度高：自動実行
-           ▼
-Stage 4: 削除 / ブロック（最終手段）
-           │ 常にヒューマンインザループ
-           ▼
-        mod.action イベントを発行 → Coral Chronicle に監査ログとして append
+```mermaid
+flowchart TD
+    S1["Stage 1: HUD 上で非表示（配信者の視野から除く、配信には影響なし）"]
+    S2["Stage 2: 保留キュー（承認待ち）"]
+    S3["Stage 3: 自動非表示 / タイムアウト（高確度スパム等）"]
+    S4["Stage 4: 削除 / ブロック（最終手段）"]
+    OUT["mod.action イベントを発行 → Coral Chronicle に監査ログとして append"]
+
+    S1 -->|"確度低〜中：自動"| S2
+    S2 -->|"確度中：自動提案 → 配信者が承認"| S3
+    S3 -->|"確度高：自動実行"| S4
+    S4 -->|"常にヒューマンインザループ"| OUT
 ```
 
 **mod.action 発行ルール：**
@@ -129,19 +114,19 @@ Stage 4: 削除 / ブロック（最終手段）
 配信者が OBS のブラウザソースまたはサブモニターで閲覧するUI。
 
 **表示要素：**
-```
-┌─────────────────────────────────────────────────┐
-│  [流速ゲージ]  [話題クラスタ Top3]  [AI状態]    │
-│                                                 │
-│  ピックアップコメント                           │
-│  ┌─────────────────────────────────────────┐   │
-│  │ ★ 視聴者名: すごい！これがわからない    │   │
-│  │   [理由: 質問] [承認] [スキップ]         │   │
-│  └─────────────────────────────────────────┘   │
-│                                                 │
-│  [字幕エリア]                                   │
-│  今日の東京は晴れです。                         │
-└─────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph HUD["HUD（Web アプリ）"]
+        direction TB
+        TOP["[流速ゲージ]　[話題クラスタ Top3]　[AI状態]"]
+        subgraph PICK["ピックアップコメント"]
+            CARD["★ 視聴者名: すごい！これがわからない<br/>[理由: 質問] [承認] [スキップ]"]
+        end
+        CAP["[字幕エリア]<br/>今日の東京は晴れです。"]
+
+        TOP --- PICK
+        PICK --- CAP
+    end
 ```
 
 **字幕（hud.caption）の表示ロジック：**
@@ -168,16 +153,16 @@ Stage 4: 削除 / ブロック（最終手段）
 Coral Chronicle の `GET /timeline` + `GET /retrieve` を組み合わせて根拠リンク付きで提示。
 
 **反省会フロー：**
-```
-配信者: 「今日の盛り上がりポイントを見せて」
-    │
-    ▼
-Nautilus V2 チャット UI
-    │ Coral Chronicle timeline (stream_id, t0=start, t1=end)
-    ├──► 時系列イベント取得
-    │
-    │ Deep Lane の NOTE (type: "highlight") を要約
-    └──► 根拠コメント + 発話セグメントを紐付けて表示
+```mermaid
+flowchart TD
+    USER["配信者: 「今日の盛り上がりポイントを見せて」"]
+    UI["Nautilus V2 チャット UI"]
+    EV["Coral Chronicle timeline (stream_id, t0=start, t1=end)<br/>→ 時系列イベント取得"]
+    HL["Deep Lane の NOTE (type: &quot;highlight&quot;) を要約<br/>→ 根拠コメント + 発話セグメントを紐付けて表示"]
+
+    USER --> UI
+    UI --> EV
+    UI --> HL
 ```
 
 ### 4.3 企画サポート（将来）

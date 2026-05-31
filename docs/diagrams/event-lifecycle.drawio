@@ -1,0 +1,103 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="event-lifecycle" name="イベントライフサイクル">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1300" pageHeight="720" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="一発話の典型ターン — Event Envelope ライフサイクル" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="16" width="700" height="26" as="geometry" />
+        </mxCell>
+
+        <mxCell id="h_user" value="User / ルカ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eeeeee;strokeColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="40" y="55" width="120" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="h_l2" value="L2 lab-lounge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d0e8ff;strokeColor=#1f6feb;" vertex="1" parent="1">
+          <mxGeometry x="220" y="55" width="140" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="h_redis" value="Redis Streams" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffd6d6;strokeColor=#d1242f;" vertex="1" parent="1">
+          <mxGeometry x="440" y="55" width="130" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="h_c2" value="C2 coral-chronicle" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d8f0d8;strokeColor=#2da44e;" vertex="1" parent="1">
+          <mxGeometry x="640" y="55" width="130" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="h_v2" value="V2 nautilus-v2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe9c7;strokeColor=#bf8700;" vertex="1" parent="1">
+          <mxGeometry x="820" y="55" width="130" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="h_browser" value="Browser / OBS overlay" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f0f0ff;strokeColor=#8250df;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="55" width="160" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ll_user" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="99" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ll_l2" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="289" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ll_redis" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="504" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ll_c2" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="704" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ll_v2" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="884" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ll_browser" value="" style="rounded=0;fillColor=#cccccc;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry x="1089" y="100" width="2" height="520" as="geometry" />
+        </mxCell>
+
+        <mxCell id="m1" value="① 発話（音声・out-of-band）" style="endArrow=block;html=1;strokeColor=#333333;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="101" y="130" as="sourcePoint" /><mxPoint x="289" y="130" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m2" value="② XADD utterance.final" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="291" y="170" as="sourcePoint" /><mxPoint x="504" y="170" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m3" value="RAW append（stream_idx 採番）" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="200" as="sourcePoint" /><mxPoint x="704" y="200" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m4" value="購読（cg-v2）" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="230" as="sourcePoint" /><mxPoint x="884" y="230" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m5" value="③ GET /retrieve（RAG 参照）" style="endArrow=block;html=1;dashed=1;strokeColor=#d29922;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="291" y="272" as="sourcePoint" /><mxPoint x="704" y="272" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m6" value="results（excerpt / score）" style="endArrow=block;html=1;dashed=1;strokeColor=#d29922;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="704" y="298" as="sourcePoint" /><mxPoint x="291" y="298" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m7" value="④ XADD bubble.update / character.status.update" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="291" y="345" as="sourcePoint" /><mxPoint x="504" y="345" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m8" value="購読" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="375" as="sourcePoint" /><mxPoint x="884" y="375" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m9" value="WebSocket（吹き出し・状態 HUD）" style="endArrow=block;html=1;dashed=1;dashPattern=1 2;strokeColor=#2da44e;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="886" y="405" as="sourcePoint" /><mxPoint x="1089" y="405" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m10" value="⑤ XADD llm.final → tts.done（TTS 再生は out-of-band）" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="291" y="450" as="sourcePoint" /><mxPoint x="504" y="450" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m11" value="RAW append" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="480" as="sourcePoint" /><mxPoint x="704" y="480" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m12" value="購読（tts.done）" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="510" as="sourcePoint" /><mxPoint x="884" y="510" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m13" value="⑥ XADD hud.caption（tts.done から生成・スキーマ検証）" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="884" y="545" as="sourcePoint" /><mxPoint x="506" y="545" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m14" value="hud.caption も RAW append" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="506" y="575" as="sourcePoint" /><mxPoint x="704" y="575" as="targetPoint" /></mxGeometry>
+        </mxCell>
+        <mxCell id="m15" value="WebSocket（字幕表示）" style="endArrow=block;html=1;dashed=1;dashPattern=1 2;strokeColor=#2da44e;strokeWidth=2;fontSize=10;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="886" y="600" as="sourcePoint" /><mxPoint x="1089" y="600" as="targetPoint" /></mxGeometry>
+        </mxCell>
+
+        <mxCell id="note" value="補足: 立ち絵 pose/emotion は L2 → OBS WebSocket（out-of-band、本図では省略）。&#10;音声 PCM/WAV はイベントに載せず別経路で扱う（envelope は audio_url 参照のみ）。" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff8e6;strokeColor=#d4a72c;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="635" width="720" height="60" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

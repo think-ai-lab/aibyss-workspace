@@ -1,0 +1,89 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="coral-chronicle-internals" name="C2 内部構造">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1220" pageHeight="680" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="C2 — aibyss-coral-chronicle 内部構造（歴史書 / 正史）" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="16" width="640" height="26" as="geometry" />
+        </mxCell>
+
+        <mxCell id="gIngest" value="Ingest（lifespan のバックグラウンドタスク）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f3fff3;strokeColor=#2da44e;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="60" width="1160" height="320" as="geometry" />
+        </mxCell>
+        <mxCell id="gQuery" value="Query（api.py / FastAPI — L2 が HTTP で参照）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef6ff;strokeColor=#1f6feb;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="400" width="1160" height="260" as="geometry" />
+        </mxCell>
+
+        <mxCell id="redis" value="Redis Streams&#10;aibyss:events" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffd6d6;strokeColor=#d1242f;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="110" width="140" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="bus" value="bus.py Consumer&#10;cg-c2 / XREADGROUP / XACK" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="230" y="110" width="180" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="append" value="append_event()&#10;スキーマ検証 / 冪等（重複 409）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="450" y="110" width="190" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="raw" value="raw_events&#10;append-only / stream_idx 採番（C2 専権）" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;fillColor=#d8f0d8;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="690" y="95" width="190" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="enq" value="enqueue_for_embedding&#10;（utterance.final / llm.final のみ）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="450" y="220" width="190" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="deriver" value="embedder.py Deriver&#10;asyncio.Queue / batch（C2_EMBED_*）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="690" y="220" width="200" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="vclient" value="embedder_client&#10;Voyage httpx（retry/backoff）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="930" y="220" width="160" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="voyage" value="Voyage AI API&#10;voyage-4-large (1024)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="950" y="300" width="160" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="emb" value="embeddings + raw_events_vec&#10;sqlite-vec KNN（再生成可能）" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;fillColor=#d8f0d8;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="690" y="300" width="200" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ei1" value="XREADGROUP" style="endArrow=block;html=1;strokeColor=#2da44e;fontSize=10;" edge="1" parent="1" source="redis" target="bus"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei2" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="bus" target="append"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei3" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="append" target="raw"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei4" value="成功時" style="endArrow=block;html=1;strokeColor=#2da44e;fontSize=10;" edge="1" parent="1" source="append" target="enq"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei5" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="enq" target="deriver"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei6" style="endArrow=block;html=1;strokeColor=#2da44e;" edge="1" parent="1" source="deriver" target="vclient"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei7" value="HTTPS" style="endArrow=block;html=1;dashed=1;strokeColor=#d29922;fontSize=10;" edge="1" parent="1" source="vclient" target="voyage"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ei8" value="vector 保存" style="endArrow=block;html=1;strokeColor=#2da44e;fontSize=10;" edge="1" parent="1" source="deriver" target="emb"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="l2c" value="L2&#10;(HTTP client)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d0e8ff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="50" y="490" width="120" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="api" value="api.py&#10;(FastAPI router)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="220" y="485" width="150" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="r_time" value="GET /timeline → stream_idx ASC" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="440" y="430" width="300" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="r_ret" value="GET /retrieve → embed query → sqlite-vec KNN&#10;→ 失敗時 LIKE fallback（fail-open / search_mode）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
+          <mxGeometry x="440" y="480" width="300" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="r_rec" value="GET /retrieve/recent → ts DESC（直近 N 件）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="440" y="545" width="300" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="r_post" value="POST /events（補助入口 / デバッグ・リプレイ）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="440" y="595" width="300" height="36" as="geometry" />
+        </mxCell>
+
+        <mxCell id="eq1" value="HTTP GET" style="endArrow=block;html=1;dashed=1;strokeColor=#d29922;fontSize=10;" edge="1" parent="1" source="l2c" target="api"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eq2" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="api" target="r_time"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eq3" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="api" target="r_ret"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eq4" style="endArrow=block;html=1;strokeColor=#1f6feb;" edge="1" parent="1" source="api" target="r_rec"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eq5" value="KNN" style="endArrow=block;html=1;strokeColor=#2da44e;fontSize=10;exitX=1;exitY=0.2;exitDx=0;exitDy=0;" edge="1" parent="1" source="r_ret" target="emb"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="980" y="495" /></Array></mxGeometry></mxCell>
+        <mxCell id="eq6" value="読取" style="endArrow=block;html=1;strokeColor=#1f6feb;fontSize=10;dashed=1;" edge="1" parent="1" source="r_time" target="raw"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="785" y="448" /></Array></mxGeometry></mxCell>
+
+        <mxCell id="layer" value="2 層データモデル：Layer1 = raw_events（不変 / 唯一の真実源）｜ Layer2 = embeddings + raw_events_vec（reindex.py で再生成可能）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff8e6;strokeColor=#d4a72c;align=left;verticalAlign=middle;spacingLeft=8;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="770" y="595" width="410" height="40" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

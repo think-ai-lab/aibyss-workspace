@@ -30,28 +30,18 @@ L2 が参照する知識は性質が異なる 2 種類に分かれる:
 
 ## 3. クラス階層
 
-```
-Retriever (ABC)
-  │   retrieve(query: str, top_k: int) -> list[RetrievedDoc]
-  │
-  ├─ LocalRetriever           ← 既存 (Grounded E2E v1)
-  │    └ OpenAI text-embedding-3-small + numpy コサイン類似度
-  │      対象: {kb_path}/chunks.json + embeddings.npy
-  │
-  ├─ C2Retriever              ← 新設 (Block 4)
-  │    └ httpx で C2 の GET /retrieve を呼ぶ HTTP クライアント
-  │      対象: C2 の raw_events (utterance.final + llm.final)
-  │      L2 は embedding モデル・vector DB の知識を一切持たない
-  │      Block 5 で exclude_event_ids パラメータ追加 (自己参照防止)
-  │
-  ├─ RecentC2Retriever        ← 新設 (Block 5 / Phase 1.5)
-  │    └ httpx で C2 の GET /retrieve/recent を呼ぶ時系列クライアント
-  │      コンストラクタで stream_id を受け取り、query は無視
-  │      対象: C2 の raw_events から直近 N 件 (stream_id 単位)
-  │      LIKE 検索の時系列リコール限界 (TD-1) を補完
-  │
-  └─ CompositeRetriever        ← 新設 (Block 4)
-       └ 複数の Retriever を束ね、結果をスコア正規化してマージ
+```mermaid
+flowchart TD
+    Base["Retriever (ABC)<br/>retrieve(query: str, top_k: int) -> list[RetrievedDoc]"]
+    Local["LocalRetriever ← 既存 (Grounded E2E v1)<br/>・OpenAI text-embedding-3-small + numpy コサイン類似度<br/>対象: {kb_path}/chunks.json + embeddings.npy"]
+    C2["C2Retriever ← 新設 (Block 4)<br/>・httpx で C2 の GET /retrieve を呼ぶ HTTP クライアント<br/>対象: C2 の raw_events (utterance.final + llm.final)<br/>L2 は embedding モデル・vector DB の知識を一切持たない<br/>Block 5 で exclude_event_ids パラメータ追加 (自己参照防止)"]
+    Recent["RecentC2Retriever ← 新設 (Block 5 / Phase 1.5)<br/>・httpx で C2 の GET /retrieve/recent を呼ぶ時系列クライアント<br/>コンストラクタで stream_id を受け取り、query は無視<br/>対象: C2 の raw_events から直近 N 件 (stream_id 単位)<br/>LIKE 検索の時系列リコール限界 (TD-1) を補完"]
+    Composite["CompositeRetriever ← 新設 (Block 4)<br/>・複数の Retriever を束ね、結果をスコア正規化してマージ"]
+
+    Base --> Local
+    Base --> C2
+    Base --> Recent
+    Base --> Composite
 ```
 
 ### 3.1 `Retriever` 抽象クラス (既存、変更なし)

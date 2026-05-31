@@ -21,13 +21,13 @@ repos/
 
 ### データフロー
 
-```
-L2 ──(emit_event: XADD)──► Redis Streams ──► C2 RAW store（append-only / 正史）
-                                                │
-L2 ──(retrieve: 将来RAG)◄──────────────────────┤ NOTE / Index（派生）
-                                                │         ▲
-V2 ──(分析結果 NOTE)────────────────────────────┘─────────┘
-V2 ──(query_timeline)◄─── C2 REST API
+```mermaid
+flowchart LR
+    L2["L2 lab-lounge"] -->|XADD イベント| BUS["Redis Streams"]
+    BUS -->|XREADGROUP cg-c2| C2["C2 coral-chronicle<br/>RAW（正史）+ embeddings / 意味検索"]
+    BUS -->|XREADGROUP cg-v2| V2["V2 nautilus-v2<br/>HUD 生成"]
+    V2 -->|XADD hud.caption| BUS
+    L2 -.->|HTTP GET /retrieve（RAG 参照）| C2
 ```
 
 ### イベントフロー（Walking Skeleton で確立済み）
