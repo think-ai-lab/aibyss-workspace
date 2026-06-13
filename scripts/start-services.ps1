@@ -11,7 +11,8 @@
 param(
     [ValidateSet("dev", "prod")]
     [string]$Mode = "dev",
-    [switch]$NoVoicevox
+    [switch]$NoVoicevox,
+    [switch]$Irodori
 )
 
 $ErrorActionPreference = "Stop"
@@ -173,6 +174,31 @@ if (-not $NoVoicevox) {
     Write-Host "[2/4] VOICEVOX: スキップ (-NoVoicevox 指定)" -ForegroundColor Gray
 }
 
+# ─── 2.5. irodori-TTS サイドカー (opt-in、別ウィンドウ) ────────────
+# irodori は GPU を使う Python プロセス (docker ではない) なので、C2/V2 と同じ
+# 「別ウィンドウ + ポート health check」パターンで起動する。-Irodori 指定時のみ。
+
+if ($Irodori) {
+    Write-Host "[irodori-TTS] サイドカーを別ウィンドウで起動 (opt-in)..." -ForegroundColor Yellow
+    if (Test-PortListening -Port 50080) {
+        Write-Host "  既に port 50080 で listening 中。スキップ。" -ForegroundColor Gray
+    } else {
+        $irodoriTitle = "aibyss-irodori-$Mode"
+        $irodoriScript = Join-Path $L2Dir "scripts\run_irodori_sidecar.ps1"
+        if (-not (Test-Path $irodoriScript)) {
+            Write-Error "  irodori 起動スクリプトが見つかりません: $irodoriScript"
+            exit 1
+        }
+        Start-ServiceWindow -WindowTitle $irodoriTitle -ScriptPath $irodoriScript
+        # モデル (clone 500M + vd 600M) のロードに時間がかかるため health は長め (180s) に待つ
+        if (Wait-HttpReady -Url "http://127.0.0.1:50080/health" -TimeoutSec 180 -ServiceName "irodori-TTS") {
+            Write-Host "  irodori-TTS 起動確認 (port 50080)" -ForegroundColor Green
+        }
+    }
+} else {
+    Write-Host "[irodori-TTS] スキップ (-Irodori 未指定)" -ForegroundColor Gray
+}
+
 # ─── 3. C2 (別ウィンドウ) ─────────────────────────────────────
 
 Write-Host "[3/4] C2 ($Mode, port $C2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
@@ -225,6 +251,9 @@ Write-Host "サービス:"
 Write-Host "  Redis        : localhost:6379"
 if (-not $NoVoicevox) {
     Write-Host "  VOICEVOX     : http://localhost:50021"
+}
+if ($Irodori) {
+    Write-Host "  irodori-TTS  : http://localhost:50080"
 }
 Write-Host "  C2 ($Mode)    : http://localhost:$C2Port"
 Write-Host "  V2 HUD       : http://localhost:$V2Port"

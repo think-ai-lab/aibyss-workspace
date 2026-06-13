@@ -90,7 +90,7 @@ utterance.final → llm.final → tts.done → hud.caption
 
 | サービス | 言語/ランタイム | 主要ライブラリ |
 |---------|--------------|-------------|
-| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK, obsws-python |
+| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK / VOICEVOX / irodori-TTS (sidecar), obsws-python |
 | C2 | Python 3.11+ / uv | FastAPI, SQLite, sqlite-vec, Voyage AI (httpx), Redis, numpy |
 | V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
 | WS | — | Docker Compose (Redis 7-alpine) |
@@ -100,6 +100,8 @@ utterance.final → llm.final → tts.done → hud.caption
 ```
 1. Redis    ← aibyss-workspace: docker compose up -d
 2. VOICEVOX ← docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
+   (任意) irodori-TTS サイドカー ← aibyss-lab-lounge: scripts\run_irodori_sidecar.ps1 (GPU, port 50080)
+   ※ 一括起動は aibyss-workspace: scripts\aibyss.ps1 start [-Irodori]
 3. C2       ← aibyss-coral-chronicle: uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
 4. V2       ← aibyss-nautilus-v2: pnpm dev
 5. L2       ← aibyss-lab-lounge: uv run python -m lab_lounge.emitter "テキスト"
@@ -125,6 +127,10 @@ L2_DEFAULT_SPEAKER=octamaid
 L2_PORCUPINE_ACCESS_KEY=...
 L2_PORCUPINE_MODEL_DIR=./porcupine/
 L2_TTS_VOICEPEAK_PATH=voicepeak
+# irodori-TTS サイドカー (provider = irodori_vd / VoiceDesign):
+L2_TTS_IRODORI_URL=http://127.0.0.1:50080
+L2_IRODORI_VOICES_JSON=T:\irodori-tts\reference_voices\voices.json  # 確定設定の正典 (データ駆動)
+# irodori は pose-only。キャラ単位の provider/voice は characters.py で定義 (確定版: ミミ/ちさめ/さくら/アルカ)
 ```
 
 ---

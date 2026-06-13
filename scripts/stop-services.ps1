@@ -64,6 +64,10 @@ Stop-PortListener -Port 8101 -Label "C2 (dev)"
 Write-Host "[2/4] V2 HUD..." -ForegroundColor Yellow
 Stop-PortListener -Port 3200 -Label "V2 HUD"
 
+# ─── irodori-TTS サイドカー (opt-in 起動分。未起動なら no-op) ──────
+Write-Host "[irodori-TTS] サイドカー..." -ForegroundColor Yellow
+Stop-PortListener -Port 50080 -Label "irodori-TTS"
+
 # ─── VOICEVOX (docker container) ──────────────────────────────
 
 Write-Host "[3/4] VOICEVOX..." -ForegroundColor Yellow
@@ -80,7 +84,7 @@ if ($vvRunning -eq "aibyss-voicevox") {
 # C2/V2 内部の uvicorn/tsx を kill しても、それを起動した親 PowerShell は
 # プロンプトに戻って残ることがある。タイトルマッチで明示的に閉じる。
 $ghostWindows = Get-Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.MainWindowTitle -match "^aibyss-(c2|v2)-" }
+    Where-Object { $_.MainWindowTitle -match "^aibyss-(c2|v2|irodori)-" }
 foreach ($proc in $ghostWindows) {
     try {
         Stop-Process -Id $proc.Id -Force -ErrorAction Stop

@@ -21,6 +21,10 @@
 .PARAMETER NoVoicevox
     start サブコマンド用。VOICEVOX を起動しない（既に他経路で起動済みの場合に指定）。
 
+.PARAMETER Irodori
+    start サブコマンド用。irodori-TTS サイドカー（GPU、port 50080、音声クローン / VoiceDesign）も
+    起動する。既定では起動しない（GPU 専有 + モデルロード時間があるため opt-in）。
+
 .PARAMETER StopRedis
     stop サブコマンド用。Redis コンテナも停止する。既定では Redis は他用途のために残す。
 
@@ -51,6 +55,10 @@
 .EXAMPLE
     .\aibyss.ps1 start prod -NoVoicevox
     VOICEVOX を別途起動済みの場合、それをスキップして起動する。
+
+.EXAMPLE
+    .\aibyss.ps1 start dev -Irodori
+    irodori-TTS サイドカー（音声クローン / VoiceDesign）も含めて起動する。
 
 .EXAMPLE
     .\aibyss.ps1 stop
@@ -102,6 +110,7 @@ param(
 
     # start サブコマンド用
     [switch]$NoVoicevox,
+    [switch]$Irodori,
 
     # stop サブコマンド用
     [switch]$StopRedis,
@@ -160,6 +169,7 @@ function Show-AibyssHelp {
     Write-Host "  .\aibyss.ps1 start                   " -NoNewline; Write-Host "# dev で起動（既定）" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 start prod              " -NoNewline; Write-Host "# prod で起動" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 start prod -NoVoicevox  " -NoNewline; Write-Host "# VOICEVOX を起動済みなら省略" -ForegroundColor Gray
+    Write-Host "  .\aibyss.ps1 start dev -Irodori      " -NoNewline; Write-Host "# irodori-TTS サイドカーも起動 (GPU)" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 stop                    " -NoNewline; Write-Host "# 全停止（Redis は残る）" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 stop -StopRedis         " -NoNewline; Write-Host "# Redis も停止" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 status                  " -NoNewline; Write-Host "# 稼働状態を表示" -ForegroundColor Gray
@@ -189,7 +199,7 @@ if ([string]::IsNullOrEmpty($Command) -or $Help -or $Detailed) {
 
 switch ($Command) {
     "start" {
-        & "$ScriptDir\start-services.ps1" -Mode $Mode -NoVoicevox:$NoVoicevox
+        & "$ScriptDir\start-services.ps1" -Mode $Mode -NoVoicevox:$NoVoicevox -Irodori:$Irodori
     }
     "stop" {
         & "$ScriptDir\stop-services.ps1" -StopRedis:$StopRedis
