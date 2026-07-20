@@ -66,7 +66,7 @@ Stop-PortListener -Port 3200 -Label "V2 HUD"
 
 # ─── irodori-TTS サイドカー (opt-in 起動分。未起動なら no-op) ──────
 Write-Host "[irodori-TTS] サイドカー..." -ForegroundColor Yellow
-Stop-PortListener -Port 50080 -Label "irodori-TTS"
+Stop-PortListener -Port 18080 -Label "irodori-TTS"
 
 # ─── VOICEVOX (docker container) ──────────────────────────────
 

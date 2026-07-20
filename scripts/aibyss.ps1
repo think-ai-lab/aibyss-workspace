@@ -22,7 +22,7 @@
     start サブコマンド用。VOICEVOX を起動しない（既に他経路で起動済みの場合に指定）。
 
 .PARAMETER Irodori
-    start サブコマンド用。irodori-TTS サイドカー（GPU、port 50080、音声クローン / VoiceDesign）も
+    start サブコマンド用。irodori-TTS サイドカー（GPU、port 18080、音声クローン / VoiceDesign）も
     起動する。既定では起動しない（GPU 専有 + モデルロード時間があるため opt-in）。
 
 .PARAMETER StopRedis

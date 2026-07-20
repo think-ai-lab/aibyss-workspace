@@ -16,7 +16,7 @@ repos/
   aibyss-workspace/      ← 港。共通ドキュメント・スキーマ・テンプレート（このリポ）
   aibyss-lab-lounge/     ← L2。会話ランタイム（STT / LLM / TTS / イベント発行）
   aibyss-coral-chronicle/ ← C2。歴史書（append-only RAW 永続化 / timeline / 検索）
-  aibyss-nautilus-v2/    ← V2。操舵輪（HUD 字幕 / コメント潮流可視化）
+  aibyss-nautilus-v2/    ← V2。観測器（HUD 字幕 / コメント潮流可視化）
 ```
 
 ### データフロー
@@ -100,7 +100,7 @@ utterance.final → llm.final → tts.done → hud.caption
 ```
 1. Redis    ← aibyss-workspace: docker compose up -d
 2. VOICEVOX ← docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
-   (任意) irodori-TTS サイドカー ← aibyss-lab-lounge: scripts\run_irodori_sidecar.ps1 (GPU, port 50080)
+   (任意) irodori-TTS サイドカー ← aibyss-lab-lounge: scripts\run_irodori_sidecar.ps1 (GPU, port 18080)
    ※ 一括起動は aibyss-workspace: scripts\aibyss.ps1 start [-Irodori]
 3. C2       ← aibyss-coral-chronicle: uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
 4. V2       ← aibyss-nautilus-v2: pnpm dev
@@ -128,7 +128,7 @@ L2_PORCUPINE_ACCESS_KEY=...
 L2_PORCUPINE_MODEL_DIR=./porcupine/
 L2_TTS_VOICEPEAK_PATH=voicepeak
 # irodori-TTS サイドカー (provider = irodori_vd / VoiceDesign):
-L2_TTS_IRODORI_URL=http://127.0.0.1:50080
+L2_TTS_IRODORI_URL=http://127.0.0.1:18080
 L2_IRODORI_VOICES_JSON=T:\irodori-tts\reference_voices\voices.json  # 確定設定の正典 (データ駆動)
 # irodori は pose-only。キャラ単位の provider/voice は characters.py で定義 (確定版: ミミ/ちさめ/さくら/アルカ)
 ```

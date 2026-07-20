@@ -180,8 +180,8 @@ if (-not $NoVoicevox) {
 
 if ($Irodori) {
     Write-Host "[irodori-TTS] サイドカーを別ウィンドウで起動 (opt-in)..." -ForegroundColor Yellow
-    if (Test-PortListening -Port 50080) {
-        Write-Host "  既に port 50080 で listening 中。スキップ。" -ForegroundColor Gray
+    if (Test-PortListening -Port 18080) {
+        Write-Host "  既に port 18080 で listening 中。スキップ。" -ForegroundColor Gray
     } else {
         $irodoriTitle = "aibyss-irodori-$Mode"
         $irodoriScript = Join-Path $L2Dir "scripts\run_irodori_sidecar.ps1"
@@ -191,8 +191,8 @@ if ($Irodori) {
         }
         Start-ServiceWindow -WindowTitle $irodoriTitle -ScriptPath $irodoriScript
         # モデル (clone 500M + vd 600M) のロードに時間がかかるため health は長め (180s) に待つ
-        if (Wait-HttpReady -Url "http://127.0.0.1:50080/health" -TimeoutSec 180 -ServiceName "irodori-TTS") {
-            Write-Host "  irodori-TTS 起動確認 (port 50080)" -ForegroundColor Green
+        if (Wait-HttpReady -Url "http://127.0.0.1:18080/health" -TimeoutSec 180 -ServiceName "irodori-TTS") {
+            Write-Host "  irodori-TTS 起動確認 (port 18080)" -ForegroundColor Green
         }
     }
 } else {
@@ -253,7 +253,7 @@ if (-not $NoVoicevox) {
     Write-Host "  VOICEVOX     : http://localhost:50021"
 }
 if ($Irodori) {
-    Write-Host "  irodori-TTS  : http://localhost:50080"
+    Write-Host "  irodori-TTS  : http://localhost:18080"
 }
 Write-Host "  C2 ($Mode)    : http://localhost:$C2Port"
 Write-Host "  V2 HUD       : http://localhost:$V2Port"

@@ -55,8 +55,8 @@ Format-Status -Result (Test-PortHealth -Port 6379) -Name "Redis" -Port 6379
 # (サーバは 0.0.0.0 で listening = IPv4 only のため、IPv6 接続は失敗する)
 Format-Status -Result (Test-PortHealth -Port 50021 -HealthUrl "http://127.0.0.1:50021/version") -Name "VOICEVOX" -Port 50021
 
-# irodori-TTS サイドカー (port 50080, HTTP /health) — opt-in 起動。未起動なら「停止」表示。
-Format-Status -Result (Test-PortHealth -Port 50080 -HealthUrl "http://127.0.0.1:50080/health") -Name "irodori-TTS" -Port 50080
+# irodori-TTS サイドカー (port 18080, HTTP /health) — opt-in 起動。未起動なら「停止」表示。
+Format-Status -Result (Test-PortHealth -Port 18080 -HealthUrl "http://127.0.0.1:18080/health") -Name "irodori-TTS" -Port 18080
 
 # C2 prod (port 8100, HTTP /docs)
 Format-Status -Result (Test-PortHealth -Port 8100 -HealthUrl "http://127.0.0.1:8100/docs") -Name "C2 (prod)" -Port 8100
