@@ -7,11 +7,13 @@
 
 services:
   redis:
-    image: redis:7-alpine
-    env_file:
-      - .env
+    # 版を固定する。7-alpine のままだと pull のたびに中身が変わり、直前の動作との差を追えない。
+    # 8 系は永続化形式が変わって戻せないので、更新は別途判断する。
+    # .env はコンテナへ渡さない。Redis は環境変数を使わず、秘匿値を持ち込むだけになるため。
+    image: redis:7.4.12-alpine
     ports:
-      - "6379:6379"
+      # 認証なしなので loopback だけで待ち受ける。全 NIC に出すと同じ LAN の端末から読み書きできる。
+      - "127.0.0.1:6379:6379"
     # AOF 有効 + RDB 無効 で append-only 永続化
     command: >
       redis-server

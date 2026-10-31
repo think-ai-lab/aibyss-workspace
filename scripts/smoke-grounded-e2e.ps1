@@ -15,9 +15,9 @@
 
     【前提】
     - Redis     : aibyss-workspace で docker compose up -d 済み
-    - C2        : http://localhost:8100 で起動済み
-    - V2        : http://localhost:3200 で起動済み（任意）
-    - VOICEVOX  : http://localhost:50021 で起動済み（real TTS の場合のみ）
+    - C2        : http://127.0.0.1:8100 で起動済み
+    - V2        : http://127.0.0.1:3200 で起動済み（任意）
+    - VOICEVOX  : http://127.0.0.1:15021 で起動済み（real TTS の場合のみ）
     - index     : aibyss-lab-lounge/data/index/ に build_index.py 実行済み
     - OPENAI_API_KEY 環境変数が設定済みであること（RAG + real LLM に必要）
 
@@ -25,7 +25,7 @@
     aibyss-lab-lounge リポジトリのパス（デフォルト: ../aibyss-lab-lounge）
 
 .PARAMETER C2Url
-    C2 API ベース URL（デフォルト: http://localhost:8100）
+    C2 API ベース URL（デフォルト: http://127.0.0.1:8100）
 
 .EXAMPLE
     # ワークスペースから実行
@@ -37,7 +37,7 @@
 
 param(
     [string]$L2Dir  = (Join-Path $PSScriptRoot "..\..\aibyss-lab-lounge"),
-    [string]$C2Url  = "http://localhost:8100"
+    [string]$C2Url  = "http://127.0.0.1:8100"
 )
 
 Set-StrictMode -Version Latest
@@ -112,16 +112,16 @@ try {
 } catch {
     Write-Fail "C2 に接続できません ($C2Url)。先に C2 を起動してください:"
     Write-Host "  cd aibyss-coral-chronicle"
-    Write-Host "  uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100"
+    Write-Host "  uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100"
     exit 1
 }
 
 # V2 疎通確認（任意）
 $v2Running = $false
 try {
-    $null = Invoke-WebRequest "http://localhost:3200" -TimeoutSec 2 -ErrorAction Stop
+    $null = Invoke-WebRequest "http://127.0.0.1:3200" -TimeoutSec 2 -ErrorAction Stop
     $v2Running = $true
-    Write-Ok "V2 HUD が起動しています: http://localhost:3200"
+    Write-Ok "V2 HUD が起動しています: http://127.0.0.1:3200"
 } catch {
     Write-Warn "V2 は起動していません。V2 なしで続行します（total=3 になります）。"
 }

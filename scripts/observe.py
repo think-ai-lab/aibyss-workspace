@@ -560,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
     api_key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
     project = args.project or os.environ.get("LANGSMITH_PROJECT", "aibyss-lab-lounge")
     # Windows で localhost が IPv6 (::1) に解決され、
-    # サーバが 0.0.0.0 (IPv4 only) で listening しているため接続失敗する問題を回避するため、
+    # サーバが 127.0.0.1 (IPv4 only) で listening しているため接続失敗する問題を回避するため、
     # デフォルトでは 127.0.0.1 を使う。
     c2_url = args.c2_url or (
         "http://127.0.0.1:8101" if args.mode == "dev" else "http://127.0.0.1:8100"

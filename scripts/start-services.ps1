@@ -77,7 +77,7 @@ function Wait-PortListening {
     .DESCRIPTION
         uvicorn / tsx は startup 完了後に listening を始めるため、port listening を
         起動完了の代理指標として使う。Invoke-WebRequest に頼らないので Windows の
-        IPv4/IPv6 解決問題 (localhost が ::1 に解決されサーバは 0.0.0.0 listen) を
+        IPv4/IPv6 解決問題 (localhost が ::1 に解決されサーバは IPv4 だけで listen) を
         回避できる。
     #>
     param(
@@ -152,8 +152,11 @@ if (Test-PortListening -Port 6379) {
 
 if (-not $NoVoicevox) {
     Write-Host "[2/4] VOICEVOX (docker)..." -ForegroundColor Yellow
-    if (Test-PortListening -Port 50021) {
-        Write-Host "  既に port 50021 で listening 中。スキップ。" -ForegroundColor Gray
+    # WHY: 既定の 50021 は Windows の永続除外レンジ (netsh int ipv4 show excludedportrange protocol=tcp)
+    #      に入り bind できないので、ホスト側を 15021 にする。コンテナ内は 50021 のまま。
+    #      認証なしなので loopback だけで待ち受け、latest の変化を受けないよう版も固定する。
+    if (Test-PortListening -Port 15021) {
+        Write-Host "  既に port 15021 で listening 中。スキップ。" -ForegroundColor Gray
     } else {
         # 既存 container があれば再利用、無ければ新規作成
         $existing = docker ps -a --filter "name=^aibyss-voicevox$" --format "{{.Names}}" 2>$null
@@ -162,12 +165,12 @@ if (-not $NoVoicevox) {
             docker start aibyss-voicevox 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         } else {
             Write-Host "  container 'aibyss-voicevox' を新規作成..." -ForegroundColor Gray
-            docker run -d --name aibyss-voicevox -p 50021:50021 voicevox/voicevox_engine:latest 2>&1 |
+            docker run -d --name aibyss-voicevox -p 127.0.0.1:15021:50021 voicevox/voicevox_engine:cpu-0.26.0 2>&1 |
                 ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         }
         # health check (127.0.0.1 を使い IPv6 解決問題を回避)
-        if (Wait-HttpReady -Url "http://127.0.0.1:50021/version" -TimeoutSec 60 -ServiceName "VOICEVOX") {
-            Write-Host "  VOICEVOX 起動確認 (port 50021)" -ForegroundColor Green
+        if (Wait-HttpReady -Url "http://127.0.0.1:15021/version" -TimeoutSec 60 -ServiceName "VOICEVOX") {
+            Write-Host "  VOICEVOX 起動確認 (port 15021)" -ForegroundColor Green
         }
     }
 } else {
@@ -248,15 +251,15 @@ Write-Host " 起動完了 ($Mode モード)" -ForegroundColor Cyan
 Write-Host "════════════════════════════════════════════════════════════" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "サービス:"
-Write-Host "  Redis        : localhost:6379"
+Write-Host "  Redis        : 127.0.0.1:6379"
 if (-not $NoVoicevox) {
-    Write-Host "  VOICEVOX     : http://localhost:50021"
+    Write-Host "  VOICEVOX     : http://127.0.0.1:15021"
 }
 if ($Irodori) {
-    Write-Host "  irodori-TTS  : http://localhost:18080"
+    Write-Host "  irodori-TTS  : http://127.0.0.1:18080"
 }
-Write-Host "  C2 ($Mode)    : http://localhost:$C2Port"
-Write-Host "  V2 HUD       : http://localhost:$V2Port"
+Write-Host "  C2 ($Mode)    : http://127.0.0.1:$C2Port"
+Write-Host "  V2 HUD       : http://127.0.0.1:$V2Port"
 Write-Host ""
 Write-Host "次のステップ - L2 (run_loop) を起動:" -ForegroundColor Yellow
 Write-Host "  cd $L2Dir"

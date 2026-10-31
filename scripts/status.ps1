@@ -50,10 +50,10 @@ Write-Host ""
 # Redis (port 6379, HTTP なし)
 Format-Status -Result (Test-PortHealth -Port 6379) -Name "Redis" -Port 6379
 
-# VOICEVOX (port 50021, HTTP /version)
+# VOICEVOX (port 15021, HTTP /version)
 # 127.0.0.1 を使い、Windows の localhost が IPv6 (::1) に解決される問題を回避する。
-# (サーバは 0.0.0.0 で listening = IPv4 only のため、IPv6 接続は失敗する)
-Format-Status -Result (Test-PortHealth -Port 50021 -HealthUrl "http://127.0.0.1:50021/version") -Name "VOICEVOX" -Port 50021
+# (サーバは 127.0.0.1 で listening = IPv4 only のため、IPv6 接続は失敗する)
+Format-Status -Result (Test-PortHealth -Port 15021 -HealthUrl "http://127.0.0.1:15021/version") -Name "VOICEVOX" -Port 15021
 
 # irodori-TTS サイドカー (port 18080, HTTP /health) — opt-in 起動。未起動なら「停止」表示。
 Format-Status -Result (Test-PortHealth -Port 18080 -HealthUrl "http://127.0.0.1:18080/health") -Name "irodori-TTS" -Port 18080

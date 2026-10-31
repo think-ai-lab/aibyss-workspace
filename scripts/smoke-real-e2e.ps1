@@ -9,9 +9,9 @@
 
     【前提】
     - Redis     : aibyss-workspace で docker compose up -d 済み
-    - C2        : http://localhost:8100 で起動済み
-    - V2        : http://localhost:3200 で起動済み（任意。起動なしでも total=3）
-    - VOICEVOX  : http://localhost:50021 で起動済み（real TTS の場合のみ）
+    - C2        : http://127.0.0.1:8100 で起動済み
+    - V2        : http://127.0.0.1:3200 で起動済み（任意。起動なしでも total=3）
+    - VOICEVOX  : http://127.0.0.1:15021 で起動済み（real TTS の場合のみ）
 
     【環境変数（.env ではなく PowerShell セッションで設定しておく場合）】
     $env:OPENAI_API_KEY = "sk-..."       # real STT / LLM 使用時
@@ -29,7 +29,7 @@
     aibyss-lab-lounge リポジトリのパス（デフォルト: ../aibyss-lab-lounge）
 
 .PARAMETER C2Url
-    C2 API ベース URL（デフォルト: http://localhost:8100）
+    C2 API ベース URL（デフォルト: http://127.0.0.1:8100）
 
 .EXAMPLE
     # ダミーモード（API キー不要）
@@ -48,7 +48,7 @@ param(
 
     [string]$L2Dir = (Join-Path $PSScriptRoot "..\..\aibyss-lab-lounge"),
 
-    [string]$C2Url = "http://localhost:8100"
+    [string]$C2Url = "http://127.0.0.1:8100"
 )
 
 Set-StrictMode -Version Latest
@@ -81,16 +81,16 @@ try {
 } catch {
     Write-Fail "C2 に接続できません ($C2Url)。先に C2 を起動してください:"
     Write-Host "  cd aibyss-coral-chronicle"
-    Write-Host "  uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100"
+    Write-Host "  uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100"
     exit 1
 }
 
 # V2 疎通確認（任意）
 $v2Running = $false
 try {
-    $null = Invoke-WebRequest "http://localhost:3200" -TimeoutSec 2 -ErrorAction Stop
+    $null = Invoke-WebRequest "http://127.0.0.1:3200" -TimeoutSec 2 -ErrorAction Stop
     $v2Running = $true
-    Write-Ok "V2 HUD が起動しています: http://localhost:3200"
+    Write-Ok "V2 HUD が起動しています: http://127.0.0.1:3200"
 } catch {
     Write-Warn "V2 HUD に接続できません。V2 なしで続行します（total=3 になります）。"
 }
@@ -239,7 +239,7 @@ if ($env:LANGSMITH_TRACING -eq "true") {
 
 Write-Info ""
 if ($v2Running) {
-    Write-Info "HUD 確認: ブラウザで http://localhost:3200 を開いてください。"
+    Write-Info "HUD 確認: ブラウザで http://127.0.0.1:3200 を開いてください。"
     Write-Info "字幕エリアに LLM 応答テキストが表示されれば成功です。"
 }
 
