@@ -1,4 +1,4 @@
-# Nautilus V2（V2）— 操舵輪
+# Nautilus V2（V2）— 観測器
 
 ## 役割・責務
 

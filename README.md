@@ -14,7 +14,7 @@ Think-AI Lab. のコアツール群 **Lab Lounge / Coral Chronicle / Nautilus V2
 |--------|-----------|------|---------|
 | **L2** | [aibyss-lab-lounge](../aibyss-lab-lounge) | 会話ランタイム | STT / LLM / TTS・ツール呼び出し・会話ターン管理・イベント発行。低レイテンシ＆フォールバック重視 |
 | **C2** | [aibyss-coral-chronicle](../aibyss-coral-chronicle) | 歴史書 | Event ingest・append-only RAW 永続化（正史）・意味検索 (sqlite-vec + voyage-4-large)・会話メモリ RAG・Embedding Deriver |
-| **V2** | [aibyss-nautilus-v2](../aibyss-nautilus-v2) | 操舵輪 | 字幕・吹き出し・キャラ状態の HUD overlay（OBS / WebSocket）【実装済】／コメント潮流分析・モデレーション・反省会/企画サポート【将来構想】 |
+| **V2** | [aibyss-nautilus-v2](../aibyss-nautilus-v2) | 観測器 | 字幕・吹き出し・キャラ状態の HUD overlay（OBS / WebSocket）【実装済】／コメント潮流分析・モデレーション・反省会/企画サポート【将来構想】 |
 | **WS** | aibyss-workspace *(ここ)* | 港 | 共通ドキュメント・スキーマ・テンプレート |
 
 ### データの流れ

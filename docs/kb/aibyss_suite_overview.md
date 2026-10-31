@@ -8,7 +8,7 @@ Think-AI Lab. の配信用ツール群。深海 × AI をテーマとした AITu
 |---------|--------|------|
 | **Lab-Lounge** | L2 | 会話ランタイム（STT / LLM / TTS / イベント発行） |
 | **Coral Chronicle** | C2 | 歴史書（append-only RAW 永続化 / タイムライン / 検索） |
-| **Nautilus V2** | V2 | 操舵輪（HUD 字幕 / コメント潮流可視化） |
+| **Nautilus V2** | V2 | 観測器（HUD 字幕 / コメント潮流可視化） |
 
 ## データフロー
 
