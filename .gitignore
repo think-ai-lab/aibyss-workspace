@@ -135,7 +135,11 @@ celerybeat.pid
 *.sage.py
 
 # Environments
+# 鍵の入った派生ファイル (.env.local, .env.bak など) を誤って commit しないよう、雛形以外はすべて外す。
 .env
+.env.*
+!.env.example
+!.env.dev.example
 .envrc
 .venv
 env/
