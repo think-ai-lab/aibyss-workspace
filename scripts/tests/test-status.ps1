@@ -258,6 +258,23 @@ Invoke-TestCase "status-no-obs-with-lan-host-is-pointed-out" {
     Assert-NotMatch $withoutHost.Text 'README の確認手順' "LAN へ出していないなら指摘しない"
 }
 
+Invoke-TestCase "status-loopback-host-is-not-pointed-out" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":1,"loopback":1,"lan":0}}' } })
+    foreach ($hudHost in @("127.0.0.1", "localhost")) {
+        $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=$hudHost")
+        Assert-Match $run.Text 'OBS などからの接続 : 0 件'
+        Assert-NotMatch $run.Text 'README の確認手順' "[$hudHost] LAN へ出していないなら指摘しない"
+    }
+}
+
+Invoke-TestCase "status-ipv6-host-is-shown-as-a-setting-problem" {
+    $ports = New-StatusPorts
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=::1")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 設定が無効 ※ .*IPv4 のアドレスを書いてください'
+}
+
 Invoke-TestCase "status-missing-stream-has-no-groups" {
     $ports = New-StatusPorts
     $rules = @(

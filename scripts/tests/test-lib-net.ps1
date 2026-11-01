@@ -183,8 +183,29 @@ Invoke-TestCase "service-stream-key-defaults-like-the-services" {
 Invoke-TestCase "v2-probe-address-uses-loopback-unless-a-specific-nic" {
     Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "")
     Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "0.0.0.0")
+    # V2 は localhost を 127.0.0.1 へ読み替えて待ち受ける（Node に任せると ::1 になることがあるため）ので、127.0.0.1 で届く。
     Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "localhost")
     Assert-Equal "192.0.2.1" (Get-V2ProbeAddress -HudHost "192.0.2.1")
+}
+
+Invoke-TestCase "v2-hud-host-counts-as-lan-only-when-it-leaves-the-machine" {
+    # .env.example の既定値を書いただけで「LAN へ出すと決めた」扱いにしない。
+    foreach ($value in @("", "127.0.0.1", "::1", "localhost", "LOCALHOST")) {
+        Assert-False (Test-V2HudHostIsLan -HudHost $value) "[$value]"
+    }
+    foreach ($value in @("0.0.0.0", "::", "192.0.2.1", "hud.example")) {
+        Assert-True (Test-V2HudHostIsLan -HudHost $value) "[$value]"
+    }
+}
+
+Invoke-TestCase "v2-hud-host-ipv6-literal-is-recognized" {
+    # :: は全 NIC の指定で、127.0.0.1 でも届くので使える。
+    foreach ($value in @("::1", "[::1]", "fe80::1", "2001:db8::1")) {
+        Assert-True (Test-V2HudHostIsIpv6Literal -HudHost $value) "[$value]"
+    }
+    foreach ($value in @("", "::", "0.0.0.0", "127.0.0.1", "192.0.2.1", "localhost", "hud.example")) {
+        Assert-False (Test-V2HudHostIsIpv6Literal -HudHost $value) "[$value]"
+    }
 }
 
 function New-ConfigFixture {
@@ -344,6 +365,13 @@ Invoke-TestCase "v2-endpoint-uses-the-host-and-port-of-the-mode" {
     Assert-Equal "127.0.0.1" $dev.Address
     Assert-Equal 13201 $dev.Port
     Assert-Equal "http://127.0.0.1:13201" $dev.Url
+    Assert-Equal $null $dev.HostProblem
+}
+
+Invoke-TestCase "v2-endpoint-reports-an-ipv6-host" {
+    $config = New-ConfigFixture -V2Env @("V2_HUD_HOST=::1")
+    Assert-Match (Get-V2Endpoint -Config $config -Mode "prod").HostProblem 'IPv4 のアドレスを書いてください'
+    Assert-Equal $null (Get-V2Endpoint -Config (New-ConfigFixture -V2Env @("V2_HUD_HOST=0.0.0.0")) -Mode "prod").HostProblem
 }
 
 Invoke-TestCase "config-rejects-an-unknown-override-key" {

@@ -42,7 +42,6 @@ $C2Port = if ($Mode -eq "dev") { $cfg.Ports.C2Dev } else { $cfg.Ports.C2Prod }
 # WHY: OBS を別の PC で動かすときは V2 だけを LAN へ出す。指定があるときは loopback 限定の確認から外す。
 $V2Endpoint = Get-V2Endpoint -Config $cfg -Mode $Mode
 $V2Port = $V2Endpoint.Port
-$V2HudHost = $V2Endpoint.HudHost
 $V2Address = $V2Endpoint.Address
 
 # 動いているはずのポートを手順ごとに積み、最後の loopback の確認で使う。
@@ -183,13 +182,19 @@ if ($c2Step.Outcome -in @("running", "started")) {
 
 Write-Host "[4/4] V2 ($Mode, port $V2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $v2ScriptPath = Join-Path $cfg.V2Dir "scripts\$RunScript"
-$v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) `
-    -RequiredPaths @($v2ScriptPath, (Join-Path $cfg.V2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.V2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
-    -StartAction { Start-ServiceWindow -WindowTitle "aibyss-v2-$Mode" -ScriptPath $v2ScriptPath }
+if ($V2Endpoint.HostProblem) {
+    # WHY: 接続で確かめられないアドレスのまま窓を開くと、動いていても上限まで待って赤くなり、原因が読めない。
+    Add-Failure -List $failures -Name "V2" -Reason $V2Endpoint.HostProblem
+    $v2Step = [pscustomobject]@{ Outcome = "failed"; Health = $null }
+} else {
+    $v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) `
+        -RequiredPaths @($v2ScriptPath, (Join-Path $cfg.V2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.V2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
+        -StartAction { Start-ServiceWindow -WindowTitle "aibyss-v2-$Mode" -ScriptPath $v2ScriptPath }
+}
 
 # WHY: OBS の PC が繋がっていないことは他のどの点検でも見えない。OBS を後から開くこともあるので
 #      失敗にはせず、起動の時点で気づけるように黄色で出す。
-if ($V2HudHost -and $v2Step.Health) {
+if ($V2Endpoint.IsLan -and $v2Step.Health) {
     $wsClients = Get-WsClientCount -Health $v2Step.Health
     if ($wsClients -and $wsClients.Lan -eq 0) {
         Write-Host "  V2 へ LAN からの接続がまだありません。OBS を別の PC で動かしているなら README の確認手順を見てください" -ForegroundColor Yellow
@@ -205,10 +210,10 @@ $GuardedPorts[$cfg.Ports.Redis] = "Redis"
 $GuardedPorts[$cfg.Ports.Voicevox] = "VOICEVOX"
 $GuardedPorts[$cfg.Ports.C2Dev] = "C2 (dev)"
 $GuardedPorts[$cfg.Ports.C2Prod] = "C2 (prod)"
-# WHY: V2_HUD_HOST を指定しているのは、LAN へ出すと決めたとき。そのときは Firewall で相手を絞る運用で、
-#      ここでは失敗にしない。未指定で LAN から繋がるのは、意図しない露出なので失敗にする。
-if ($V2HudHost) {
-    Write-Host "  V2_HUD_HOST の指定があるので、port $V2Port は確認から外します" -ForegroundColor Gray
+# WHY: V2_HUD_HOST に LAN のアドレスを書くのは、LAN へ出すと決めたとき。そのときは Firewall で相手を絞る運用で、
+#      ここでは失敗にしない。それ以外で LAN から繋がるのは、意図しない露出なので失敗にする。
+if ($V2Endpoint.IsLan) {
+    Write-Host "  V2_HUD_HOST で LAN へ出す指定なので、port $V2Port は確認から外します" -ForegroundColor Gray
 } else {
     $GuardedPorts[$V2Port] = "V2"
     if ($v2Step.Outcome -in @("running", "started")) {

@@ -166,14 +166,17 @@ if (-not (Show-PortProblem -Name "C2 (dev)" -Key "C2Dev")) {
 
 # WHY: 特定の NIC だけで待ち受けているときは 127.0.0.1 では届かない。指定があればそこを見る。
 $v2Endpoint = Get-V2Endpoint -Config $cfg -Mode "dev"
-$v2HudHost = $v2Endpoint.HudHost
 $v2Streams = @{
     dev  = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "dev"
     prod = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "prod"
 }
 $v2Health = $null
 if (-not (Show-PortProblem -Name "V2 HUD" -Key "V2Dev")) {
-    $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
+    if ($v2Endpoint.HostProblem) {
+        Write-StatusLine -Name "V2 HUD" -Port $v2Endpoint.Port -Text "設定が無効 ※ $($v2Endpoint.HostProblem)" -Color Red
+    } else {
+        $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
+    }
 }
 
 # WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。
@@ -181,9 +184,9 @@ if (-not (Show-PortProblem -Name "V2 HUD" -Key "V2Dev")) {
 if ($v2Health) {
     $wsClients = Get-WsClientCount -Health $v2Health
     if ($wsClients) {
-        $obsColor = if ($v2HudHost -and $wsClients.Lan -eq 0) { "Yellow" } else { "Gray" }
+        $obsColor = if ($v2Endpoint.IsLan -and $wsClients.Lan -eq 0) { "Yellow" } else { "Gray" }
         Write-Host "    OBS などからの接続 : $($wsClients.Lan) 件 (同じ機械から $($wsClients.Loopback) 件)" -ForegroundColor $obsColor
-        if ($v2HudHost -and $wsClients.Lan -eq 0) {
+        if ($v2Endpoint.IsLan -and $wsClients.Lan -eq 0) {
             Write-Host "    OBS を別の PC で動かしているなら、README の確認手順を見てください" -ForegroundColor Yellow
         }
     }

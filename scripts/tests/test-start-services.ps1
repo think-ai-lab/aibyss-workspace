@@ -532,7 +532,7 @@ Invoke-TestCase "docker-publish-on-all-interfaces-is-listed" {
     Assert-Match $run.Text '0\.0\.0\.0'
 }
 
-Invoke-TestCase "v2-on-lan-fails-only-when-host-is-unspecified" {
+Invoke-TestCase "v2-on-lan-fails-unless-the-host-says-lan" {
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture
     # HTTP.sys は同じポートを生の TCP と共有できないので、LAN 側の口も偽の HTTP サーバで作る。
@@ -547,6 +547,49 @@ Invoke-TestCase "v2-on-lan-fails-only-when-host-is-unspecified" {
     Assert-Equal 0 $allowed.ExitCode $allowed.Text
     Assert-Match $allowed.Text 'V2_HUD_HOST'
     Assert-NotMatch $allowed.Text '0\.0\.0\.0' "指定の値そのものは表示しない"
+}
+
+Invoke-TestCase "v2-reachable-from-lan-with-a-loopback-host-is-listed" {
+    # OBS を同じ機械へ戻して .env を 127.0.0.1 にしたのに、0.0.0.0 で動いている古い V2 を止めていないとき。
+    foreach ($hudHost in @("127.0.0.1", "localhost")) {
+        $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=$hudHost")
+        Start-HealthyServices -Fixture $fixture
+        [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.V2 -Routes @{})
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+        Assert-Equal 1 $run.ExitCode "$hudHost $($run.Text)"
+        Assert-Match $run.Text "\[FAIL\] V2: port $($fixture.Ports.V2) が LAN 側のアドレス"
+    }
+}
+
+Invoke-TestCase "loopback-host-has-no-obs-note-and-stays-guarded" {
+    $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=127.0.0.1")
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-NotMatch $run.Text 'LAN からの接続がまだありません' "LAN へ出していないなら OBS の案内を出さない"
+    Assert-NotMatch $run.Text '確認から外します'
+    Assert-Match $run.Text "loopback のみを確認 \(port .*$($fixture.Ports.V2)"
+}
+
+Invoke-TestCase "ipv6-host-is-listed-without-opening-a-window" {
+    # 接続の確認は IPv4 だけなので、動いているかを確かめられない。
+    foreach ($hudHost in @("::1", "fe80::1")) {
+        $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=$hudHost")
+        Start-HealthyServices -Fixture $fixture -SkipV2
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+        Assert-Equal 1 $run.ExitCode "$hudHost $($run.Text)"
+        Assert-Match $run.Text '\[FAIL\] V2: .*IPv4 のアドレスを書いてください'
+        Assert-NotMatch $run.Text '\[dry-run\] V2 の窓' "窓を開かない"
+    }
+}
+
+Invoke-TestCase "all-interfaces-ipv6-host-is-allowed" {
+    # :: は全 NIC の指定で、127.0.0.1 でも届く。
+    $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=::")
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '確認から外します'
 }
 
 Invoke-TestCase "v2-lan-clients-zero-is-a-yellow-note-not-a-failure" {

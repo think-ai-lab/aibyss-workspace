@@ -327,7 +327,9 @@ function Get-V2Endpoint {
         dev または prod。
 
     .OUTPUTS
-        PSCustomObject（Mode, HudHost, Address, Port, Url）。ポートの設定が読めなければ Port と Url は $null
+        PSCustomObject（Mode, HudHost, Address, Port, Url, IsLan, HostProblem）。
+        ポートの設定が読めなければ Port と Url は $null。
+        HostProblem は V2_HUD_HOST の値で接続を確かめられないときの説明（問題がなければ $null）
     #>
     param(
         [Parameter(Mandatory)]$Config,
@@ -343,7 +345,57 @@ function Get-V2Endpoint {
         Address = $address
         Port    = $port
         Url     = if ($null -ne $port) { "http://${address}:$port" } else { $null }
+        IsLan   = Test-V2HudHostIsLan -HudHost $hudHost
+        HostProblem = if (Test-V2HudHostIsIpv6Literal -HudHost $hudHost) {
+            "V2_HUD_HOST に IPv6 のアドレスは使えません (接続の確認が IPv4 だけのため)。IPv4 のアドレスを書いてください"
+        } else {
+            $null
+        }
     }
+}
+
+function Test-V2HudHostIsLan {
+    <#
+    .SYNOPSIS
+        V2_HUD_HOST の指定が、V2 を LAN へ出す指定かを返す。
+
+    .DESCRIPTION
+        WHY: 値が書いてあるだけで「LAN へ出すと決めた」と扱うと、.env.example の既定値の 127.0.0.1 を
+        書いただけで、V2 が LAN へ開いていても起動の確認を素通りし、OBS の案内も毎回出てしまう。
+
+    .PARAMETER HudHost
+        Get-V2HudHost の結果。
+
+    .OUTPUTS
+        bool。空、127.0.0.1, ::1, localhost は $false
+    #>
+    param([AllowEmptyString()][string]$HudHost = "")
+
+    return ($HudHost -and $HudHost -notin @("127.0.0.1", "::1", "localhost"))
+}
+
+function Test-V2HudHostIsIpv6Literal {
+    <#
+    .SYNOPSIS
+        V2_HUD_HOST の指定が、:: 以外の IPv6 のアドレスかを返す。
+
+    .DESCRIPTION
+        WHY: Test-TcpPort は IPv4 固定なので、IPv6 のアドレスだけで待ち受ける V2 へは繋げない。動いているのに
+        「停止」と言い、窓をもう 1 つ開いて bind に失敗する。:: は全 NIC の指定で 127.0.0.1 でも届くので使える。
+
+    .PARAMETER HudHost
+        Get-V2HudHost の結果。
+
+    .OUTPUTS
+        bool
+    #>
+    param([AllowEmptyString()][string]$HudHost = "")
+
+    if (-not $HudHost -or $HudHost -eq "::") {
+        return $false
+    }
+    $parsed = $null
+    return ([System.Net.IPAddress]::TryParse($HudHost, [ref]$parsed) -and $parsed.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
 }
 
 function Get-V2ProbeAddress {
@@ -352,8 +404,9 @@ function Get-V2ProbeAddress {
         V2 の /health を読むときの接続先アドレスを返す。
 
     .DESCRIPTION
-        未指定や全 NIC（0.0.0.0 など）なら 127.0.0.1 で届く。特定の NIC だけを指定しているときは
-        127.0.0.1 では届かないので、指定のアドレスへ接続する。
+        未指定や全 NIC（0.0.0.0 など）なら 127.0.0.1 で届く。localhost も、V2 が 127.0.0.1 へ読み替えて
+        待ち受けるので 127.0.0.1 で届く。特定の NIC だけを指定しているときは 127.0.0.1 では届かないので、
+        指定のアドレスへ接続する。
 
     .PARAMETER HudHost
         Get-V2HudHost の結果。
