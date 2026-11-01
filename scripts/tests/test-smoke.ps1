@@ -184,11 +184,14 @@ function Invoke-RealSmoke {
     .PARAMETER Arguments
         追加の引数。
 
+    .PARAMETER TimelineTimeoutSec
+        タイムラインが揃うのを待つ上限。
+
     .OUTPUTS
         PSCustomObject（ExitCode, Text）
     #>
-    param($Fixture, [string[]]$Arguments = @())
-    $allArguments = @("-L2Dir", $Fixture.L2Dir, "-C2Url", $Fixture.C2Url, "-V2Url", $Fixture.V2Url, "-TimelineTimeoutSec", "1") + $Arguments
+    param($Fixture, [string[]]$Arguments = @(), [int]$TimelineTimeoutSec = 1)
+    $allArguments = @("-L2Dir", $Fixture.L2Dir, "-C2Url", $Fixture.C2Url, "-V2Url", $Fixture.V2Url, "-TimelineTimeoutSec", "$TimelineTimeoutSec") + $Arguments
     $result = Invoke-ChildScript -ScriptPath $script:RealSmoke -Arguments $allArguments -Environment $Fixture.Environment
     return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)" }
 }
@@ -506,6 +509,11 @@ Invoke-TestCase "real-defaults-point-at-dev" {
 
 Invoke-TestCase "real-good-run-passes-and-isolates-the-emitter" {
     $fixture = New-SmokeFixture -Events (Get-GoodEvents)
+    # シェルから継承した tracing のどの綴りが立っていても、スモークの発話を LangSmith へ送らない。
+    $tracingNames = @("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2")
+    foreach ($name in $tracingNames) {
+        $fixture.Environment[$name] = "true"
+    }
     $run = Invoke-RealSmoke -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
 
@@ -518,7 +526,10 @@ Invoke-TestCase "real-good-run-passes-and-isolates-the-emitter" {
     $environment = $calls[0].env
     Assert-Equal "aibyss:events-dev" $environment.REDIS_STREAM_KEY
     Assert-True ($null -ne $environment.L2_OBS_WS_URL -and $environment.L2_OBS_WS_URL -eq "") "OBS は空文字で渡す（消すと load_dotenv が戻す）"
-    Assert-Equal "false" $environment.LANGSMITH_TRACING
+    Assert-True ($null -ne $environment.L2_C2_URL_READONLY -and $environment.L2_C2_URL_READONLY -eq "") "読み取り専用の C2 も空文字で渡す（戻ると dev のスモークが本番の C2 を読む）"
+    foreach ($name in $tracingNames) {
+        Assert-Equal "false" $environment.$name $name
+    }
     Assert-Equal "false" $environment.L2_USE_REAL_LLM
     Assert-Equal "false" $environment.L2_USE_REAL_STT
     Assert-Equal "false" $environment.L2_USE_REAL_TTS
@@ -639,6 +650,29 @@ Invoke-TestCase "real-v2-absent-does-not-require-the-caption" {
     $run = Invoke-RealSmoke -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text 'hud\.caption は判定しません'
+}
+
+Invoke-TestCase "real-v2-disabled-does-not-require-the-caption" {
+    # REDIS_URL が空の V2 はバスを読まないので、hud.caption は作られない。
+    $events = @((New-Event "utterance.final" 0), (New-Event "llm.final" 1), (New-Event "tts.done" 2))
+    $fixture = New-SmokeFixture -Events $events -V2HealthBody '{"status":"disabled","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'hud\.caption は判定しません'
+}
+
+Invoke-TestCase "real-reads-the-timeline-again-until-it-is-complete" {
+    # C2 はバスから非同期に読むので、エミッタが終わった直後の応答は欠けていることがある。
+    $partial = ConvertTo-TimelineBody -Events @((New-Event "utterance.final" 0))
+    $timeline = @{ Status = 200; Bodies = @($partial, $partial, (ConvertTo-TimelineBody -Events (Get-GoodEvents))) }
+    $fixture = New-SmokeFixture
+    $fixture.C2Url = (Start-FakeHttpServer -Routes @{
+        "/health"   = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","last_read_age_sec":0.5}' }
+        "/timeline" = $timeline
+    }).Url
+    $run = Invoke-RealSmoke -Fixture $fixture -TimelineTimeoutSec 20
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Equal 3 $timeline["Calls"] "揃うまで読み直し、揃ったら読むのをやめる"
 }
 
 # -V2Url を省略する経路は、写しの中の V2 の .env を読む（実の V2 へ接続しない）。

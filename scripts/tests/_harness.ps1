@@ -298,6 +298,8 @@ function Start-FakeHttpServer {
     .PARAMETER Routes
         パスごとの応答。@{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } } の形。
         Query を付けると、クエリ文字列がその正規表現に一致するときだけ使う（同じパスを配列で複数書ける）。
+        Bodies を付けると、呼ばれるたびに次の本文を返し、最後のものを返し続ける（後から揃う相手の代わり）。
+        呼ばれた回数は、同じ hashtable の Calls に入る。
 
     .PARAMETER Port
         ポート。省略時は空きを選ぶ。
@@ -340,6 +342,12 @@ function Start-FakeHttpServer {
             }
             $status = if ($route) { [int]$route["Status"] } else { 404 }
             $body = if ($route) { [string]$route["Body"] } else { '{"detail":"Not Found"}' }
+            if ($route -and $route.ContainsKey("Bodies")) {
+                $calls = [int]$route["Calls"]
+                $route["Calls"] = $calls + 1
+                $bodies = @($route["Bodies"])
+                $body = [string]$bodies[[Math]::Min($calls, $bodies.Count - 1)]
+            }
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
             $context.Response.StatusCode = $status
             $context.Response.ContentType = "application/json"
