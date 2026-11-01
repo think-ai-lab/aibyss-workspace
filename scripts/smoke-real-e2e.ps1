@@ -17,7 +17,7 @@
     【前提】
     - Redis     : aibyss-workspace で docker compose up -d 済み
     - C2        : http://127.0.0.1:8101 で起動済み（/health が 200）
-    - V2        : http://127.0.0.1:3200 で起動済み（任意。動いていなければ hud.caption を判定しない）
+    - V2        : 起動済み（任意。動いていなければ hud.caption を判定しない）
     - VOICEVOX  : http://127.0.0.1:15021 で起動済み（real TTS の場合のみ）
 
     【環境変数】
@@ -42,7 +42,8 @@
     発行先のストリーム（デフォルト: dev の aibyss:events-dev）
 
 .PARAMETER V2Url
-    V2 のベース URL（デフォルト: http://127.0.0.1:3200）
+    V2 のベース URL。省略すると V2 の設定（V2_HUD_HOST, V2_HUD_PORT）から決める。
+    発行先が本番のストリームなら prod の設定、それ以外は dev の設定を読む。
 
 .PARAMETER AllowProd
     本番（C2 の port 8100 か、ストリーム aibyss:events）へ向けることを許可する。
@@ -76,7 +77,7 @@ param(
 
     [string]$StreamKey = "aibyss:events-dev",
 
-    [string]$V2Url = "http://127.0.0.1:3200",
+    [string]$V2Url = "",
 
     [switch]$AllowProd,
 
@@ -240,16 +241,24 @@ if ($c2Health.State -ne "ok") {
 Write-Ok "C2 の /health が 200 です: $C2Url"
 
 # V2 疎通確認（任意）
+if (-not $V2Url) {
+    $v2Target = Resolve-SmokeV2Url -Config (Get-SuiteConfig -ScriptsDir $PSScriptRoot) -StreamKey $StreamKey
+    if ($v2Target.Problem) {
+        Write-Fail "V2 の接続先を決められません: $($v2Target.Problem)"
+        exit 1
+    }
+    $V2Url = $v2Target.Url
+}
 $v2Health = Get-ServiceHealth -BaseUrl $V2Url
 $v2State = Resolve-SmokeV2State -Health $v2Health
 if ($v2State -eq "broken") {
-    Write-Fail "V2 が listen 中ですが /health が 200 ではありません ($(Format-HealthDetail -Health $v2Health))。"
+    Write-Fail "V2 が listen 中ですが /health が 200 ではありません (${V2Url}: $(Format-HealthDetail -Health $v2Health))。"
     exit 1
 }
 if ($v2State -eq "running") {
     Write-Ok "V2 の /health が 200 です: $V2Url"
 } else {
-    Write-Warn "V2 は動いていません ($(Format-HealthDetail -Health $v2Health))。hud.caption は判定しません。"
+    Write-Warn "V2 は動いていません (${V2Url}: $(Format-HealthDetail -Health $v2Health))。hud.caption は判定しません。"
 }
 
 # ─── 環境の準備 ─────────────────────────────────────────────────

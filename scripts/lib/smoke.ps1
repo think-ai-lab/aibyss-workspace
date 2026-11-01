@@ -297,6 +297,48 @@ function Wait-SmokeTimeline {
     return [pscustomobject]@{ Reachable = $reachable; Events = $events; Problems = $problems }
 }
 
+function Resolve-SmokeV2Url {
+    <#
+    .SYNOPSIS
+        -V2Url を省略したときの V2 の接続先を、V2 の設定から決める。
+
+    .DESCRIPTION
+        WHY: 特定の NIC だけで待ち受ける V2 は 127.0.0.1 から見えない。固定の 127.0.0.1:3200 で探すと
+        「動いていない」と読み違え、壊れた V2 でも hud.caption の判定を外して PASS してしまう。
+        start と status と同じ入口の Get-V2Endpoint で、V2_HUD_HOST と V2_HUD_PORT から決める。
+
+        どちらのモードの設定を読むかは、発行先で決める（本番のストリームなら prod、それ以外は dev）。
+
+        ポートや V2_HUD_HOST を使えないときは、既定へ読み替えず理由を返す。
+        WHY: 読み替えると、動いている V2 を「動いていない」と読んで同じ嘘になる。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER StreamKey
+        発行先のストリーム。
+
+    .OUTPUTS
+        PSCustomObject（Url, Problem）。決められなければ Url は $null で、Problem に理由
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][string]$StreamKey
+    )
+
+    $mode = if ($StreamKey -eq $script:ProdStreamKey) { "prod" } else { "dev" }
+    $endpoint = Get-V2Endpoint -Config $Config -Mode $mode
+    if ($endpoint.HostProblem) {
+        return [pscustomobject]@{ Url = $null; Problem = $endpoint.HostProblem }
+    }
+    if ($null -eq $endpoint.Url) {
+        $portKey = if ($mode -eq "prod") { "V2Prod" } else { "V2Dev" }
+        $reason = @($Config.PortProblems | Where-Object { $_.Key -eq $portKey } | ForEach-Object { $_.Reason }) -join " / "
+        return [pscustomobject]@{ Url = $null; Problem = $reason }
+    }
+    return [pscustomobject]@{ Url = $endpoint.Url; Problem = $null }
+}
+
 function Resolve-SmokeV2State {
     <#
     .SYNOPSIS

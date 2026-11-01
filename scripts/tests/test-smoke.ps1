@@ -7,6 +7,11 @@ foreach ($lib in @("health", "config", "smoke")) {
     . (Join-Path $script:ScriptsDir "lib/$lib.ps1")
 }
 
+# 手元のシェルの設定が、設定の読み取りのテストに混ざらないようにする（このテストのプロセスの中だけ）。
+foreach ($name in @("V2_HUD_HOST", "V2_HUD_PORT", "C2_API_PORT", "REDIS_STREAM_KEY")) {
+    Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+}
+
 $script:RealSmoke = Join-Path $script:ScriptsDir "smoke-real-e2e.ps1"
 $script:GroundedSmoke = Join-Path $script:ScriptsDir "smoke-grounded-e2e.ps1"
 $script:CapturedEnv = @(
@@ -197,6 +202,139 @@ function Get-ParamDefault {
     return $parameter.DefaultValue.Value
 }
 
+function Get-ScriptCommandName {
+    <#
+    .SYNOPSIS
+        スクリプトが呼んでいるコマンドの名前を、実行せずに読む。
+
+    .PARAMETER Path
+        スクリプトのパス。
+
+    .OUTPUTS
+        string の配列
+    #>
+    param([string]$Path)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    return @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+}
+
+function Set-V2EnvFile {
+    <#
+    .SYNOPSIS
+        偽のリポの並びの中へ、V2 の .env と .env.dev を置く。
+
+    .PARAMETER RepoRoot
+        リポが並ぶディレクトリ。
+
+    .PARAMETER V2Env
+        .env の行。
+
+    .PARAMETER V2EnvDev
+        .env.dev の行。
+    #>
+    param([string]$RepoRoot, [string[]]$V2Env = @(), [string[]]$V2EnvDev = @())
+    $v2Dir = Join-Path $RepoRoot "aibyss-nautilus-v2"
+    New-Item -ItemType Directory -Force -Path $v2Dir | Out-Null
+    if ($V2Env.Count -gt 0) {
+        Set-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2Env -Encoding UTF8
+    }
+    if ($V2EnvDev.Count -gt 0) {
+        Set-Content -LiteralPath (Join-Path $v2Dir ".env.dev") -Value $V2EnvDev -Encoding UTF8
+    }
+}
+
+function New-V2Config {
+    <#
+    .SYNOPSIS
+        V2 の .env を置いた偽のリポの並びから、Get-SuiteConfig の結果を作る。
+
+    .DESCRIPTION
+        repo_root を差し替えるので、手元の実の .env は読まない。
+
+    .PARAMETER V2Env
+        .env の行。
+
+    .PARAMETER V2EnvDev
+        .env.dev の行。
+
+    .OUTPUTS
+        Get-SuiteConfig の結果
+    #>
+    param([string[]]$V2Env = @(), [string[]]$V2EnvDev = @())
+    $sandbox = New-TestSandbox
+    Set-V2EnvFile -RepoRoot $sandbox -V2Env $V2Env -V2EnvDev $V2EnvDev
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    return Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath
+}
+
+function New-SmokeScriptCopy {
+    <#
+    .SYNOPSIS
+        リポの並びごと smoke-real-e2e.ps1 を写し、-V2Url を省略したときに読む V2 の .env を置く。
+
+    .DESCRIPTION
+        WHY: -V2Url を省略すると、スクリプトの場所から見た V2 の .env を読む。実物のまま流すと手元の .env を読み、
+        実の V2 へ接続してしまう。設定の読み取りや決め方が壊れても実の 3200 へ行かないよう、写しに残る 3200 は
+        押さえた閉じたポートへ書き換える。
+
+    .PARAMETER V2Env
+        V2 の .env の行。
+
+    .PARAMETER V2EnvDev
+        V2 の .env.dev の行。
+
+    .OUTPUTS
+        PSCustomObject（Script）
+    #>
+    param([string[]]$V2Env = @(), [string[]]$V2EnvDev = @())
+
+    $sandbox = New-TestSandbox
+    $scriptsDir = Join-Path (Join-Path $sandbox "aibyss-workspace") "scripts"
+    $libDir = Join-Path $scriptsDir "lib"
+    New-Item -ItemType Directory -Force -Path $libDir | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $script:ScriptsDir "lib") -File -Filter "*.ps1" | Copy-Item -Destination $libDir
+    Set-V2EnvFile -RepoRoot $sandbox -V2Env $V2Env -V2EnvDev $V2EnvDev
+
+    $closedPort = New-ReservedTcpPort
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $copyPath = Join-Path $scriptsDir "smoke-real-e2e.ps1"
+    $smokeText = [System.IO.File]::ReadAllText($script:RealSmoke) -replace '127\.0\.0\.1:3200', "127.0.0.1:$closedPort"
+    [System.IO.File]::WriteAllText($copyPath, $smokeText, $utf8)
+
+    $configPath = Join-Path $libDir "config.ps1"
+    $configText = [System.IO.File]::ReadAllText($configPath)
+    $defaultPorts = 'V2Dev = 3200; V2Prod = 3200'
+    if ($configText -notmatch $defaultPorts) {
+        throw "写しの書き換えの対象が見つかりません: $defaultPorts"
+    }
+    [System.IO.File]::WriteAllText($configPath, ($configText -replace $defaultPorts, "V2Dev = $closedPort; V2Prod = $closedPort"), $utf8)
+    return [pscustomobject]@{ Script = $copyPath }
+}
+
+function Invoke-SmokeCopy {
+    <#
+    .SYNOPSIS
+        New-SmokeScriptCopy の写しを、-V2Url を渡さずに流す。
+
+    .PARAMETER Copy
+        New-SmokeScriptCopy の結果。
+
+    .PARAMETER Fixture
+        New-SmokeFixture の結果（L2 の置き場、C2、uv を使う）。
+
+    .PARAMETER Arguments
+        追加の引数。
+
+    .OUTPUTS
+        PSCustomObject（ExitCode, Text）
+    #>
+    param($Copy, $Fixture, [string[]]$Arguments = @())
+    $allArguments = @("-L2Dir", $Fixture.L2Dir, "-C2Url", $Fixture.C2Url, "-TimelineTimeoutSec", "1") + $Arguments
+    $result = Invoke-ChildScript -ScriptPath $Copy.Script -Arguments $allArguments -Environment $Fixture.Environment
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)" }
+}
+
 # ─── 判定の部品 ───────────────────────────────────────────────
 
 Invoke-TestCase "timeline-good-round-trip-passes" {
@@ -277,6 +415,44 @@ Invoke-TestCase "target-prod-needs-allow-prod" {
 Invoke-TestCase "target-mismatch-is-refused-even-with-allow-prod" {
     Assert-Match (Get-SmokeTargetRefusal -C2Url "http://127.0.0.1:8100" -StreamKey "aibyss:events-dev" -AllowProd) '食い違'
     Assert-Match (Get-SmokeTargetRefusal -C2Url "http://127.0.0.1:8101" -StreamKey "aibyss:events" -AllowProd) '食い違'
+}
+
+Invoke-TestCase "v2-url-reads-unset-and-all-interfaces-as-loopback" {
+    foreach ($lines in @(
+        @("V2_HUD_PORT=13201"),
+        @("V2_HUD_HOST=", "V2_HUD_PORT=13201"),
+        @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=13201"),
+        @("V2_HUD_HOST=::", "V2_HUD_PORT=13201"),
+        @("V2_HUD_HOST=localhost", "V2_HUD_PORT=13201")
+    )) {
+        $target = Resolve-SmokeV2Url -Config (New-V2Config -V2EnvDev $lines) -StreamKey "aibyss:events-dev"
+        Assert-Equal "http://127.0.0.1:13201" $target.Url ($lines -join " ")
+        Assert-Equal $null $target.Problem
+    }
+}
+
+Invoke-TestCase "v2-url-uses-a-specific-address-as-it-is" {
+    $target = Resolve-SmokeV2Url -Config (New-V2Config -V2EnvDev @("V2_HUD_HOST=192.0.2.5", "V2_HUD_PORT=13201")) -StreamKey "aibyss:events-dev"
+    Assert-Equal "http://192.0.2.5:13201" $target.Url
+    Assert-Equal $null $target.Problem
+}
+
+Invoke-TestCase "v2-url-follows-the-mode-of-the-stream" {
+    # 本番のストリームなら prod の設定（.env だけ）、それ以外は dev の設定（.env.dev が勝つ）。
+    $config = New-V2Config -V2Env @("V2_HUD_HOST=192.0.2.5", "V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=13201")
+    Assert-Equal "http://127.0.0.1:13201" (Resolve-SmokeV2Url -Config $config -StreamKey "aibyss:events-dev").Url
+    Assert-Equal "http://192.0.2.5:13200" (Resolve-SmokeV2Url -Config $config -StreamKey "aibyss:events").Url
+}
+
+Invoke-TestCase "v2-url-reports-settings-it-cannot-use" {
+    # 既定へ読み替えると、動いている V2 を不在と読み、字幕の判定が黙って外れる。
+    $badPort = Resolve-SmokeV2Url -Config (New-V2Config -V2EnvDev @("V2_HUD_PORT=not-a-port")) -StreamKey "aibyss:events-dev"
+    Assert-Equal $null $badPort.Url
+    Assert-Match $badPort.Problem 'ポート番号として読めません'
+
+    $ipv6 = Resolve-SmokeV2Url -Config (New-V2Config -V2EnvDev @("V2_HUD_HOST=::1", "V2_HUD_PORT=13201")) -StreamKey "aibyss:events-dev"
+    Assert-Equal $null $ipv6.Url
+    Assert-Match $ipv6.Problem 'IPv4'
 }
 
 Invoke-TestCase "scoped-environment-restores-values-and-absence" {
@@ -410,6 +586,83 @@ Invoke-TestCase "real-v2-absent-does-not-require-the-caption" {
     $run = Invoke-RealSmoke -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text 'hud\.caption は判定しません'
+}
+
+# -V2Url を省略する経路は、写しの中の V2 の .env を読む（実の V2 へ接続しない）。
+
+Invoke-TestCase "smokes-look-up-the-v2-address-when-it-is-omitted" {
+    # 固定の 127.0.0.1:3200 へ戻すと、特定のアドレスで待ち受ける V2 を「動いていない」と読む。
+    foreach ($path in @($script:RealSmoke, $script:GroundedSmoke)) {
+        Assert-Equal "" (Get-ParamDefault -Path $path -Name "V2Url") (Split-Path -Leaf $path)
+        Assert-True ("Resolve-SmokeV2Url" -in @(Get-ScriptCommandName -Path $path)) (Split-Path -Leaf $path)
+    }
+}
+
+Invoke-TestCase "omitted-v2-url-finds-a-v2-on-a-specific-address" {
+    # 127.0.0.1 からは見えない V2 が壊れている。不在と読み違えると、字幕の判定を外して PASS してしまう。
+    $events = @((New-Event "utterance.final" 0), (New-Event "llm.final" 1), (New-Event "tts.done" 2))
+    $fixture = New-SmokeFixture -Events $events -V2HealthStatus 0
+    $port = Get-FreeTcpPort
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $port -Routes @{
+        "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events-dev","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' }
+    })
+    $copy = New-SmokeScriptCopy -V2EnvDev @("V2_HUD_HOST=127.0.0.2", "V2_HUD_PORT=$port")
+    $run = Invoke-SmokeCopy -Copy $copy -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'HTTP 503'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "omitted-v2-url-reads-all-interfaces-as-loopback" {
+    # 見つかった V2 が動いているなら、hud.caption を判定する。
+    $events = @((New-Event "utterance.final" 0), (New-Event "llm.final" 1), (New-Event "tts.done" 2))
+    $fixture = New-SmokeFixture -Events $events -V2HealthStatus 0
+    $port = Get-FreeTcpPort
+    [void](Start-FakeHttpServer -Port $port -Routes @{
+        "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}' }
+    })
+    $copy = New-SmokeScriptCopy -V2EnvDev @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=$port")
+    $run = Invoke-SmokeCopy -Copy $copy -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'hud\.caption が 0 件'
+}
+
+Invoke-TestCase "omitted-v2-url-absent-v2-stays-optional" {
+    # V2_HUD_HOST が書いてあっても、応答がなければ不在の扱い（V2 を止めて流す dummy の E2E を赤くしない）。
+    $events = @((New-Event "utterance.final" 0), (New-Event "llm.final" 1), (New-Event "tts.done" 2))
+    $fixture = New-SmokeFixture -Events $events -V2HealthStatus 0
+    $copy = New-SmokeScriptCopy -V2EnvDev @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=$(New-ReservedTcpPort)")
+    $run = Invoke-SmokeCopy -Copy $copy -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'hud\.caption は判定しません'
+}
+
+Invoke-TestCase "omitted-v2-url-with-an-unusable-setting-fails-before-emitting" {
+    foreach ($case in @(
+        @{ Lines = @("V2_HUD_PORT=not-a-port"); Pattern = 'ポート番号として読めません' },
+        @{ Lines = @("V2_HUD_HOST=::1", "V2_HUD_PORT=$(New-ReservedTcpPort)"); Pattern = 'IPv4' }
+    )) {
+        $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 0
+        $copy = New-SmokeScriptCopy -V2EnvDev $case.Lines
+        $run = Invoke-SmokeCopy -Copy $copy -Fixture $fixture
+        Assert-Equal 1 $run.ExitCode $run.Text
+        Assert-Match $run.Text $case.Pattern
+        Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+    }
+}
+
+Invoke-TestCase "omitted-v2-url-uses-the-settings-of-the-prod-stream" {
+    # .env の接続先の V2 だけが壊れている。本番へ流すときはそちらを見て止まる。
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 0 -C2HealthBody '{"status":"ok","stream":"aibyss:events","last_read_age_sec":0.5}'
+    $prodPort = Get-FreeTcpPort
+    [void](Start-FakeHttpServer -Port $prodPort -Routes @{
+        "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' }
+    })
+    $copy = New-SmokeScriptCopy -V2Env @("V2_HUD_PORT=$prodPort") -V2EnvDev @("V2_HUD_PORT=$(New-ReservedTcpPort)")
+    $run = Invoke-SmokeCopy -Copy $copy -Fixture $fixture -Arguments @("-StreamKey", "aibyss:events", "-AllowProd")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'HTTP 503'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
 }
 
 Invoke-TestCase "real-emitter-failure-fails-the-smoke" {
