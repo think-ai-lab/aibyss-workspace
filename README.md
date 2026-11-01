@@ -241,16 +241,24 @@ C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 
 .\scripts\smoke-real-e2e.ps1 -C2Url http://127.0.0.1:8100 -StreamKey aibyss:events -AllowProd
 ```
 
+V2 の接続先は、`-V2Url` を省略すると `V2_HUD_HOST` と `V2_HUD_PORT` から決めます。読み方は `start` や `status` と同じで、発行先が `aibyss:events` なら prod の設定、それ以外は dev の設定を読みます。`V2_HUD_HOST` が未指定か `0.0.0.0` なら `127.0.0.1` へ、特定のアドレスならそのアドレスへ繋ぎます。ポートをポート番号として読めないときや、`V2_HUD_HOST` が `::` 以外の IPv6 のアドレスのときは、何も流さずに `exit 1` で止まります。
+
+発話を流す前に、C2 と V2 の `/health` の `stream` を発行先のストリームと比べます。違うか、`stream` がない（古いプロセス）ときは、待たずに理由を出して `exit 1` で止まります。
+
+```text
+[FAIL] V2: port 3200 は aibyss:events を読んでいます (期待: aibyss:events-dev)。別のモードで動いています。発話は流していません。aibyss stop で止めて、このモードで起動し直してください
+```
+
 判定は全体の件数を持ちません（補助イベントは機能の追加で増えるため）。見るのは次の 3 つです。
 
 - `utterance.final`, `llm.final`, `tts.done` が各 1 件
-- V2 が動いているなら、`links` に `tts.done` を持つ `hud.caption` が 1 件（V2 が動いていなければ判定しない）
+- V2 が動いているなら、`links` に `tts.done` を持つ `hud.caption` が 1 件（V2 は任意です。応答がないか `/health` が `disabled` なら判定しません）
 - `stream_idx` が 0 からの連番
 
 | 終了コード | 意味 |
 |---|---|
 | 0 | PASS |
-| 1 | FAIL（`/health` が 200 でない、エミッタの失敗、判定の失敗） |
+| 1 | FAIL（`/health` が 200 でない、読んでいるストリームが違う、V2 の設定を使えない、エミッタの失敗、判定の失敗） |
 | 2 | 本番への実行を拒否（`-AllowProd` なし、または C2 とストリームの食い違い） |
 
 スモークの間だけ環境を変え、終わると元へ戻します。同じシェルで続けて `run_loop` を流しても `L2_USE_REAL_*` は残りません。実際の OBS へも接続しません（`L2_OBS_WS_URL` を空文字にします）。LangSmith は止め、継承した LLM の接続先は外します。
@@ -268,7 +276,7 @@ C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 
 | V2 | `node -v`（`engines` を満たさなければ失敗）, `pnpm typecheck`, `pnpm test` |
 | WS | `scripts/tests/run-all.ps1` |
 
-無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`DOTENV_CONFIG_PATH` は存在しないファイル、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。
+無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`DOTENV_CONFIG_PATH` は存在しないファイル、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。流したシェルに残っている `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `NODE_OPTIONS` と、`C2_`, `V2_` で始まる変数も子へ渡さないので、結果はシェルの状態で変わりません。実行中は Ctrl+C で止められ、そのとき流していたコマンドも止めます。
 
 判定は junit と json の結果ファイルで行い、失敗の集合を [`scripts/known-failures.json`](scripts/known-failures.json) と比べます。
 
@@ -278,6 +286,14 @@ C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 
 | 既知にない失敗がある（`[NEW]`） | `exit 1` |
 | 既知なのに失敗しなかった（`[RESOLVED]`） | `exit 1`。直っているので一覧から消してください |
 | 流せなかった（ツールがない、結果ファイルがない、時間切れ） | `exit 1` |
+| 1 件も流れなかった（テストがない、全件 skip。ID は `<リポ>::<ツール>::no-tests`） | `exit 1` |
+| `-Only` に流すリポがない（空文字やカンマだけ） | 何も流さずに `exit 1` |
+
+各ステップの件数は次の形で出ます。skip の数は `report.json` の `steps` にも `skipped` として残ります。全件 skip でない限り、skip の数では失敗にしません。
+
+```text
+      -> 142 件中 (skip 2 件) 失敗 0 件
+```
 
 既知の失敗の ID は、`reports/check-all/report.json` の `failures` からそのまま写せます。各コマンドの出力も同じ場所に `<リポ>-<ツール>.log` として残ります（`reports/` は git の対象外です）。
 
@@ -287,7 +303,7 @@ C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 
 pwsh -File .\scripts\tests\run-all.ps1
 ```
 
-判定の部品は `scripts/lib/` にあり、`scripts/tests/` のテストから流します。pwsh だけで動きます（Pester は不要）。動いている実サービスには触りません。ポートは OS に空きを選ばせた高位ポート、C2 や V2 は loopback の偽の HTTP サーバ（`System.Net.HttpListener`）、LAN 側のアドレスは `127.0.0.2`、`docker` や `uv` は `PATH` の先頭に置いた偽物（`scripts/tests/fake-tools/`）です。
+判定の部品は `scripts/lib/` にあり、`scripts/tests/` のテストから流します。pwsh だけで動きます（Pester は不要）。動いている実サービスには触りません。ポートは OS に空きを選ばせた高位ポート、C2 や V2 は loopback の偽の HTTP サーバ（`System.Net.HttpListener`）、LAN 側のアドレスは `127.0.0.2`、`docker` や `uv` は `PATH` の先頭に置いた偽物（`scripts/tests/fake-tools/`）です。子のスクリプトは `scripts/tests/pwsh-utf8.cmd` から起動して console を UTF-8 にするので、日本語を表せないコードページの Windows でも、出力の比較は同じ結果になります。
 
 `stop-services.ps1` のテストは、高位ポートで listen する使い捨てのプロセスを本当に止めます。流すのは既定のポートと窓のパターンを書き換えた写しで、ポートや窓のパターンの差し替えが足りなければ何もせずに `exit 2` で終わるので、実サービスと実の窓へは届きません。
 
@@ -308,6 +324,10 @@ pwsh -File .\scripts\tests\run-all.ps1
 | `excludedportrange` の行が添えられている | そのポートは Windows が予約していて bind できない。別のポートへ変えるか（`C2_API_PORT`, `V2_HUD_PORT` を `.env` か `.env.dev` に書く。L2 の `L2_C2_URL`, `L2_V2_URL` も合わせる）、予約を解放する |
 | `[FAIL] Redis` で LAN 側から繋がる | `docker-compose.yml` の `ports` が `127.0.0.1:` で始まっているかを見る |
 | スモークが exit 2 | 本番を指している。意図どおりなら `-AllowProd` を付ける |
+| スモークが「別のモードで動いています」で止まる | C2 か V2 が発行先と違うストリームを読んでいる。`aibyss stop` で止めて、そのモードで起動し直す |
+| スモークが「古いプロセスが動いています」で止まる | `/health` に `stream` を返さない古いプロセスが動いている。`aibyss stop` で止めて起動し直す |
+| スモークが「V2 は動いていません」と言うのに V2 は動いている | `-V2Url` か、`V2_HUD_HOST`, `V2_HUD_PORT` を確かめる。表示の URL に V2 がいない |
+| `check-all` の `no-tests` | 1 件も流れていない。全件 skip になっていないかを `reports/check-all/<リポ>-<ツール>.log` で見る |
 
 ---
 
