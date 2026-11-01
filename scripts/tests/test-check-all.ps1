@@ -688,6 +688,18 @@ Invoke-TestCase "unknown-repo-in-only-exits-1" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count
 }
 
+Invoke-TestCase "empty-only-exits-1" {
+    # 1 つも流さないまま「失敗 0 件」の PASS を返さない。呼び出し元の変数が空のときに起きる。
+    foreach ($only in @("", ",", "  ", " , ")) {
+        $fixture = New-CheckFixture
+        $run = Invoke-CheckAll -Fixture $fixture -Only $only
+        Assert-Equal 1 $run.ExitCode "[$only] $($run.Text)"
+        Assert-Match $run.Text '\[FAIL\] -Only に流すリポがありません'
+        Assert-NotMatch $run.Text 'PASS'
+        Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "[$only]"
+    }
+}
+
 # pwsh のテストの手順は、写しの check-all.ps1 と偽の run-all.ps1 で確かめる（本物だと再帰になる）。
 function New-WsCheckCopy {
     <#

@@ -74,6 +74,11 @@ foreach ($lib in @("native", "check-results")) {
 
 # WHY: pwsh -File から渡すとカンマ区切りが 1 つの文字列のまま届くので、ここで分ける。
 $Only = @($Only | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# WHY: 呼び出し元の変数が空のとき、1 つも流さないまま「失敗 0 件」の PASS を返さない。
+if ($Only.Count -eq 0) {
+    Write-Host "[FAIL] -Only に流すリポがありません (l2, c2, v2, ws から選んでください)" -ForegroundColor Red
+    exit 1
+}
 foreach ($repo in $Only) {
     if ($repo -notin @("l2", "c2", "v2", "ws")) {
         Write-Host "[FAIL] -Only に知らないリポがあります: $repo (l2, c2, v2, ws から選んでください)" -ForegroundColor Red
