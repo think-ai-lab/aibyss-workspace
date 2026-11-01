@@ -549,18 +549,11 @@ Invoke-TestCase "real-removes-inherited-llm-endpoints-from-the-emitter" {
     Assert-Equal $null $environment.GOOGLE_GEMINI_BASE_URL
 }
 
-Invoke-TestCase "real-prod-c2-is-refused-without-allow-prod" {
-    $fixture = New-SmokeFixture -Events (Get-GoodEvents)
-    $result = Invoke-ChildScript -ScriptPath $script:RealSmoke -Arguments @("-L2Dir", $fixture.L2Dir, "-C2Url", "http://127.0.0.1:8100", "-StreamKey", "aibyss:events") -Environment $fixture.Environment
-    Assert-Equal 2 $result.ExitCode
-    Assert-Match $result.StdOut 'AllowProd'
-    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "何も流さない"
-}
-
 Invoke-TestCase "real-prod-stream-is-refused-without-allow-prod" {
     $fixture = New-SmokeFixture -Events (Get-GoodEvents)
     $run = Invoke-RealSmoke -Fixture $fixture -Arguments @("-StreamKey", "aibyss:events")
     Assert-Equal 2 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'AllowProd'
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "何も流さない"
 }
 

@@ -114,6 +114,18 @@ Invoke-TestCase "stop-reads-the-port-listing-only-to-find-the-owner" {
     }
 }
 
+Invoke-TestCase "tests-do-not-hand-real-ports-to-child-scripts" {
+    # 実のポートを渡すと、拒否するはずのコードが退行したときに、テストが実サービスへ接続してしまう。
+    $files = @(Get-ChildItem -LiteralPath $script:TestsDir -File -Filter "test-*.ps1")
+    Assert-True ($files.Count -ge 5) "テストが見つかりません: $($files.Count)"
+    foreach ($file in $files) {
+        $commands = (Read-ScriptAst -Path $file.FullName).Ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq "Invoke-ChildScript" }, $true)
+        foreach ($command in $commands) {
+            Assert-NotMatch $command.Extent.Text '\b(6379|15021|8100|8101|3200|18080)\b' $file.Name
+        }
+    }
+}
+
 Invoke-TestCase "scripts-run-in-pwsh-only" {
     # Windows PowerShell 5.1 へ落とさない。BOM のない UTF-8 の .ps1 を読めず、構文エラーになる。
     foreach ($file in @(Get-Item -LiteralPath (Join-Path $script:ScriptsDir "start-services.ps1"))) {
