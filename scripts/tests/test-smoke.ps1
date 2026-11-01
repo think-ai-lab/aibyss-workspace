@@ -107,17 +107,20 @@ function New-SmokeFixture {
     .PARAMETER Events
         C2 の /timeline が返すイベント。
 
+    .PARAMETER StreamKey
+        C2 と V2 の /health が既定の本文で答えるストリーム。
+
     .PARAMETER C2HealthStatus
         C2 の /health の状態コード。
 
     .PARAMETER C2HealthBody
-        C2 の /health の本文。
+        C2 の /health の本文。空なら StreamKey を読む正常な応答。
 
     .PARAMETER V2HealthStatus
         V2 の /health の状態コード。0 なら V2 を立てない。
 
     .PARAMETER V2HealthBody
-        V2 の /health の本文。
+        V2 の /health の本文。空なら StreamKey を読む正常な応答。
 
     .PARAMETER UvRules
         uv の振る舞い。
@@ -130,13 +133,21 @@ function New-SmokeFixture {
     #>
     param(
         [hashtable[]]$Events = @(),
+        [string]$StreamKey = "aibyss:events-dev",
         [int]$C2HealthStatus = 200,
-        [string]$C2HealthBody = '{"status":"ok","last_read_age_sec":0.5}',
+        [string]$C2HealthBody = "",
         [int]$V2HealthStatus = 200,
-        [string]$V2HealthBody = '{"status":"ok","ws_clients":{"total":0,"loopback":0,"lan":0}}',
+        [string]$V2HealthBody = "",
         [hashtable[]]$UvRules = @(@{ match = "lab_lounge\.emitter"; exit = 0 }),
         [string[]]$EnvLines = @()
     )
+
+    if (-not $C2HealthBody) {
+        $C2HealthBody = '{"status":"ok","stream":"' + $StreamKey + '","last_read_age_sec":0.5}'
+    }
+    if (-not $V2HealthBody) {
+        $V2HealthBody = '{"status":"ok","stream":"' + $StreamKey + '","ws_clients":{"total":0,"loopback":0,"lan":0}}'
+    }
 
     $sandbox = New-TestSandbox
     $l2Dir = Join-Path $sandbox "aibyss-lab-lounge"
@@ -543,14 +554,14 @@ Invoke-TestCase "real-prod-stream-is-refused-without-allow-prod" {
 }
 
 Invoke-TestCase "real-allow-prod-reaches-the-prod-stream" {
-    $fixture = New-SmokeFixture -Events (Get-GoodEvents)
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -StreamKey "aibyss:events"
     $run = Invoke-RealSmoke -Fixture $fixture -Arguments @("-StreamKey", "aibyss:events", "-AllowProd")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Equal "aibyss:events" @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "uv")[0].env.REDIS_STREAM_KEY
 }
 
 Invoke-TestCase "real-c2-not-ok-fails-before-emitting" {
-    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -C2HealthStatus 503 -C2HealthBody '{"status":"degraded","reason":"consumer_stopped","last_read_age_sec":null}'
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -C2HealthStatus 503 -C2HealthBody '{"status":"degraded","stream":"aibyss:events-dev","reason":"consumer_stopped","last_read_age_sec":null}'
     $run = Invoke-RealSmoke -Fixture $fixture
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Match $run.Text 'consumer_stopped'
@@ -566,10 +577,52 @@ Invoke-TestCase "real-c2-without-health-fails-before-emitting" {
 }
 
 Invoke-TestCase "real-v2-degraded-fails-before-emitting" {
-    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 503 -V2HealthBody '{"status":"degraded","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}'
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 503 -V2HealthBody '{"status":"degraded","stream":"aibyss:events-dev","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}'
     $run = Invoke-RealSmoke -Fixture $fixture
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+# 別のストリームを読むサービスへ流すと、待ったあとで「イベントが揃わない」と違う理由で赤くなる。
+
+Invoke-TestCase "real-c2-on-another-stream-fails-before-emitting" {
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -C2HealthBody '{"status":"ok","stream":"aibyss:events","last_read_age_sec":0.5}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2: port \d+ は aibyss:events を読んでいます \(期待: aibyss:events-dev\)'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "real-c2-without-a-stream-fails-before-emitting" {
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -C2HealthBody '{"status":"ok","last_read_age_sec":0.5}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2: .*古いプロセス'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "real-v2-on-another-stream-fails-before-emitting" {
+    # dev の smoke のときに、prod の V2 が同じポートで動いている。
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthBody '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: port \d+ は aibyss:events を読んでいます \(期待: aibyss:events-dev\)'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "real-v2-without-a-stream-fails-before-emitting" {
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthBody '{"status":"ok","ws_clients":{"total":0,"loopback":0,"lan":0}}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: .*古いプロセス'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "smokes-compare-the-stream-before-emitting" {
+    # grounded は止めているので流せない。戻したときに照合が抜けていないことを読んで確かめる。
+    foreach ($path in @($script:RealSmoke, $script:GroundedSmoke)) {
+        Assert-Equal 2 @(Get-ScriptCommandName -Path $path | Where-Object { $_ -eq "Get-SmokeStreamProblem" }).Count "$(Split-Path -Leaf $path): C2 と V2 の 2 か所"
+    }
 }
 
 Invoke-TestCase "real-v2-running-requires-the-caption" {
@@ -653,7 +706,7 @@ Invoke-TestCase "omitted-v2-url-with-an-unusable-setting-fails-before-emitting" 
 
 Invoke-TestCase "omitted-v2-url-uses-the-settings-of-the-prod-stream" {
     # .env の接続先の V2 だけが壊れている。本番へ流すときはそちらを見て止まる。
-    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 0 -C2HealthBody '{"status":"ok","stream":"aibyss:events","last_read_age_sec":0.5}'
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 0 -StreamKey "aibyss:events"
     $prodPort = Get-FreeTcpPort
     [void](Start-FakeHttpServer -Port $prodPort -Routes @{
         "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' }

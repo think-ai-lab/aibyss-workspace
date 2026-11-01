@@ -339,6 +339,45 @@ function Resolve-SmokeV2Url {
     return [pscustomobject]@{ Url = $endpoint.Url; Problem = $null }
 }
 
+function Get-SmokeStreamProblem {
+    <#
+    .SYNOPSIS
+        /health の stream がスモークの発行先と同じかを確かめ、違えば説明を返す。
+
+    .DESCRIPTION
+        WHY: 別のストリームを読むサービスへ発話を流しても、イベントは届かない。そのまま流すと、待ってから
+        「hud.caption が来ない」と赤くなり、壊れていないサービスを疑うことになる。発話を流す前に本当の理由で止める。
+        stream のない ok は、どのストリームを読んでいるか分からない古いプロセスなので、同じく止める。
+
+    .PARAMETER Name
+        サービス名（C2 / V2）。
+
+    .PARAMETER Health
+        Get-ServiceHealth の結果。
+
+    .PARAMETER Url
+        サービスのベース URL（説明に入れるポートを読む）。
+
+    .PARAMETER StreamKey
+        発行先のストリーム。
+
+    .OUTPUTS
+        説明の文字列。問題がなければ $null
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)]$Health,
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$StreamKey
+    )
+
+    $problem = Get-HealthStreamProblem -Health $Health -ExpectedStream $StreamKey -Port ([int]([System.Uri]$Url).Port)
+    if ($problem) {
+        return "${Name}: $problem。発話は流していません。aibyss stop で止めて、このモードで起動し直してください"
+    }
+    return $null
+}
+
 function Resolve-SmokeV2State {
     <#
     .SYNOPSIS

@@ -14,6 +14,9 @@
     - stream_idx が 0 からの連番
     全体の件数は見ない（補助イベントは機能の追加で増えるため）。
 
+    発話を流す前に、C2 と V2 の /health の stream を -StreamKey と比べる。違うか、stream がなければ
+    （古いプロセス）理由を出して exit 1 で止まる。
+
     【前提】
     - Redis     : aibyss-workspace で docker compose up -d 済み
     - C2        : http://127.0.0.1:8101 で起動済み（/health が 200）
@@ -238,6 +241,11 @@ if ($c2Health.State -ne "ok") {
     Write-Host "  .\scripts\aibyss.ps1 start"
     exit 1
 }
+$c2StreamProblem = Get-SmokeStreamProblem -Name "C2" -Health $c2Health -Url $C2Url -StreamKey $StreamKey
+if ($c2StreamProblem) {
+    Write-Fail $c2StreamProblem
+    exit 1
+}
 Write-Ok "C2 の /health が 200 です: $C2Url"
 
 # V2 疎通確認（任意）
@@ -256,6 +264,11 @@ if ($v2State -eq "broken") {
     exit 1
 }
 if ($v2State -eq "running") {
+    $v2StreamProblem = Get-SmokeStreamProblem -Name "V2" -Health $v2Health -Url $V2Url -StreamKey $StreamKey
+    if ($v2StreamProblem) {
+        Write-Fail $v2StreamProblem
+        exit 1
+    }
     Write-Ok "V2 の /health が 200 です: $V2Url"
 } else {
     Write-Warn "V2 は動いていません (${V2Url}: $(Format-HealthDetail -Health $v2Health))。hud.caption は判定しません。"
