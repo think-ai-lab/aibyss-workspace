@@ -238,7 +238,7 @@ function New-CheckFixture {
         $l2Rule["copy_to_arg"] = "--junitxml=(.+)"
     }
 
-    $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv @("PYTHON_DOTENV_DISABLED", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") -Rules @{
+    $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv @("PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") -Rules @{
         uv   = @(
             $l2Rule,
             @{ match = "pytest .*c2-pytest\.xml"; copy_from = $c2JunitPath; copy_to_arg = "--junitxml=(.+)" },
@@ -328,6 +328,9 @@ Invoke-TestCase "children-get-the-isolated-environment" {
     Assert-True ($calls.Count -ge 4)
     foreach ($call in $calls) {
         Assert-Equal "1" $call.env.PYTHON_DOTENV_DISABLED "$($call.tool) $($call.joined)"
+        # V2 の dotenv/config には PYTHON_DOTENV_DISABLED が効かない。手元の .env の代わりに、ないファイルを読ませる。
+        Assert-True $call.env.DOTENV_CONFIG_PATH "$($call.tool) $($call.joined)"
+        Assert-False (Test-Path -LiteralPath $call.env.DOTENV_CONFIG_PATH) "存在しないファイルを指す"
         Assert-Equal "redis://127.0.0.1:6" $call.env.REDIS_URL
         Assert-Equal $null $call.env.REDIS_STREAM_KEY
         Assert-Equal $null $call.env.ANTHROPIC_BASE_URL

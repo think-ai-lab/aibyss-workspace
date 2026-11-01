@@ -19,7 +19,8 @@
       - 流せなかったもの（ツールがない、結果ファイルがない、時間切れ）も失敗として数える
 
     環境の変更は子プロセスにだけ渡す。このスクリプトを流したシェルの環境は変わらない:
-      PYTHON_DOTENV_DISABLED=1, REDIS_URL は閉じたポート, REDIS_STREAM_KEY は外す,
+      PYTHON_DOTENV_DISABLED=1, DOTENV_CONFIG_PATH は存在しないファイル,
+      REDIS_URL は閉じたポート, REDIS_STREAM_KEY は外す,
       LangSmith は止める, 継承した LLM の接続先は外す
 
 .PARAMETER Only
@@ -89,8 +90,11 @@ $V2Dir = Join-Path $RepoRoot "aibyss-nautilus-v2"
 
 # WHY: 親シェルの環境は変えず、ここに並べた変更だけを子プロセスへ渡す。
 #      REDIS_URL を消さず閉じたポートへ向けるのは、消すと既定の本番ストリームへ届くテストがあるため。
+#      DOTENV_CONFIG_PATH は V2 の dotenv/config 用。PYTHON_DOTENV_DISABLED は Node には効かないので、
+#      これがないと手元の .env を読み、ここで外した REDIS_STREAM_KEY まで戻してしまう。
 $ChildEnvironment = @{
     PYTHON_DOTENV_DISABLED = "1"
+    DOTENV_CONFIG_PATH     = (Join-Path $ReportDir "no-such-dotenv")
     REDIS_URL              = "redis://127.0.0.1:6"
     REDIS_STREAM_KEY       = $null
     LANGSMITH_TRACING      = "false"

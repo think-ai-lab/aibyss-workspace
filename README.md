@@ -223,7 +223,7 @@ C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 
 | V2 | `node -v`（`engines` を満たさなければ失敗）, `pnpm typecheck`, `pnpm test` |
 | WS | `scripts/tests/run-all.ps1` |
 
-無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。
+無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`DOTENV_CONFIG_PATH` は存在しないファイル、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。
 
 判定は junit と json の結果ファイルで行い、失敗の集合を [`scripts/known-failures.json`](scripts/known-failures.json) と比べます。
 
