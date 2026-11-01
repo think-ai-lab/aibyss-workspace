@@ -8,6 +8,11 @@ foreach ($lib in @("redis")) {
 
 $script:StatusScript = Join-Path $script:ScriptsDir "status.ps1"
 
+# WHY: Redis の許可リストの呼び出しが壊れると、このプロセスから docker が呼ばれる。テストの土台の
+#      「実サービスには触らない」が検査対象の健全さに頼らないよう、最初から偽物へ向けておく。
+$realPath = $env:PATH
+$env:PATH = "$script:FakeToolsDir;$realPath"
+
 $groupsTwo = "name`ncg-c2-prod`nconsumers`n1`npending`n0`nlast-delivered-id`n1700000000000-0`nentries-read`n42`nlag`n3`nname`ncg-v2`nconsumers`n1`npending`n2`nlast-delivered-id`n1700000000000-0`nentries-read`n45`nlag`n0`n"
 
 # ─── 許可リスト ───────────────────────────────────────────────
@@ -43,7 +48,12 @@ Invoke-TestCase "forbidden-redis-commands-are-refused" {
 }
 
 Invoke-TestCase "invoke-refuses-before-calling-docker" {
-    Assert-Throws { Invoke-RedisReadOnly -Command @("XRANGE", "aibyss:events", "-", "+") -WorkingDirectory "." }
+    # 作業ディレクトリは compose ファイルのない場所にする（万一呼ばれても redis のサービスが見つからない）。
+    $sandbox = New-TestSandbox
+    $scenario = New-FakeToolScenario -Directory $sandbox -Rules @{ docker = @() }
+    $env:FAKE_TOOL_SCENARIO = $scenario.ScenarioPath
+    Assert-Throws { Invoke-RedisReadOnly -Command @("XRANGE", "aibyss:events", "-", "+") -WorkingDirectory $sandbox }
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $scenario).Count "docker を呼ばない"
 }
 
 # ─── 出力の読み取り ───────────────────────────────────────────
@@ -358,4 +368,5 @@ Invoke-TestCase "status-redis-down-does-not-crash" {
     Assert-Match $run.Text 'Redis\s+port \d+\s*: 停止'
 }
 
+$env:PATH = $realPath
 Complete-TestFile -ResultPath $ResultPath
