@@ -1,10 +1,12 @@
 # stop-services.ps1 と、止める判定の部品のテスト。
 #
-# stop-services はプロセスを本当に止めるので、実サービスと実の窓へ絶対に届かないようにする。守りは 3 重にしてある:
-#   1. 流すのは stop-services.ps1 の写し。写しの既定のポートは押さえた高位ポート、窓のパターンは一致しない値へ
-#      書き換えてある（差し替えの読み取りが壊れても、実ポートと実の窓へは行かない）
-#   2. overrides でポートと窓のパターンを全部差し替える（足りなければスクリプトが何もせず終わる）
+# stop-services はプロセスを本当に止めるので、実サービスと実の窓へ絶対に届かないようにする。守りは 4 重にしてある:
+#   1. 流すのは stop-services.ps1 の写し。写しの既定のポートは押さえた高位ポート、窓とプロセスのパターンは一致しない
+#      値へ書き換えてある（差し替えの読み取りが壊れても、実ポートと実の窓と実のプロセスへは行かない）
+#   2. overrides でポートと窓とプロセスのパターンを全部差し替える（足りなければスクリプトが何もせず終わる）
 #   3. 子プロセスの PATH から本物の docker を外し、偽物だけが見える状態で流す
+#   4. 流す前に、差し替えのパターンに一致するのがこのテストの使い捨てだけだと確かめる。最後に、実物の形のプロセスが
+#      消えていないことを確かめる（実サービスが動いている機械で流しても、届いていないことが分かる）
 param([string]$ResultPath = "")
 
 . (Join-Path $PSScriptRoot "_harness.ps1")
@@ -18,13 +20,117 @@ $script:RealPorts = @(6379, 15021, 8100, 8101, 3200, 18080)
 # 実の窓が巻き込まれていないことを最後に確かめるための控え。読むだけで、何も変えない。
 $script:RealWindowsBefore = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match '^aibyss-(c2|v2|irodori)-' } | ForEach-Object { $_.Id })
 
+function Get-DefaultSuiteConfig {
+    <#
+    .SYNOPSIS
+        実スクリプトの既定の設定を返す。配置だけを差し替えるので、手元の .env は読まない。
+
+    .OUTPUTS
+        Get-SuiteConfig の結果
+    #>
+    $sandbox = New-TestSandbox
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    return Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath
+}
+
+$script:DefaultConfig = Get-DefaultSuiteConfig
+
+function Get-RealServiceProcessId {
+    <#
+    .SYNOPSIS
+        実物の形（既定のパターン）に一致する、動いているプロセスの PID を返す。読むだけで、何も変えない。
+
+    .PARAMETER Processes
+        プロセスの一覧。省略すると Win32_Process を読む。
+
+    .OUTPUTS
+        int の配列
+    #>
+    param([object[]]$Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop))
+
+    return @(Find-SuiteServiceProcess -Processes $Processes -Pattern $script:DefaultConfig.ServiceProcessPattern -Names $script:DefaultConfig.ServiceProcessNames | ForEach-Object { [int]$_.ProcessId })
+}
+
+function Assert-NoRealServiceLost {
+    <#
+    .SYNOPSIS
+        テストの前にあった実物の形のプロセスが、消えていないことを確かめる。
+
+    .DESCRIPTION
+        増えたものは見ない。WHY: このテストは実物の形のプロセスを起動しない。増えるのは、流している間に
+        サービスを起動したときだけで、テストの間違いではない。
+
+    .PARAMETER Before
+        テストの前の PID。
+
+    .PARAMETER After
+        テストの後の PID。
+    #>
+    param([int[]]$Before = @(), [int[]]$After = @())
+
+    $lost = @($Before | Where-Object { $_ -notin $After })
+    Assert-Equal 0 $lost.Count "実物の形のプロセスが消えました: $($lost -join ', ')。テストが届いたか、流している間に止めたかのどちらかです"
+}
+
+# 実サービスへ届かないことを最後に確かめるための控え。動いている数も出しておくと、見張りが見ている相手が分かる。
+$script:RealServicesBefore = @(Get-RealServiceProcessId)
+Write-Host "  実物の形のプロセスを見張ります: $($script:RealServicesBefore.Count) 件" -ForegroundColor Gray
+
+# 動いているサービスのプロセスの実物の形（手元のパスは架空の C:\work へ置き換えた）。uv の連鎖は親から順に並ぶ。
+$script:RealServiceShapes = @(
+    # C2
+    @{ Name = "uv.exe"; CommandLine = '"C:\work\bin\uv.exe" run --frozen uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8101' },
+    @{ Name = "uvicorn.exe"; CommandLine = '"C:\work\repos\aibyss-coral-chronicle\.venv\Scripts\uvicorn.exe" coral_chronicle.main:app --host 127.0.0.1 --port 8101' },
+    @{ Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-coral-chronicle\.venv\Scripts\python.exe" "C:\work\repos\aibyss-coral-chronicle\.venv\Scripts\uvicorn.exe" coral_chronicle.main:app --host 127.0.0.1 --port 8101' },
+    @{ Name = "python.exe"; CommandLine = '"C:\work\python\cpython-3.12\python.exe" "C:\work\repos\aibyss-coral-chronicle\.venv\Scripts\uvicorn.exe" coral_chronicle.main:app --host 127.0.0.1 --port 8100' },
+    # V2（pnpm と cmd.exe は子の後を追って終わるので含めない）
+    @{ Name = "node.exe"; CommandLine = 'node   "C:\work\repos\aibyss-nautilus-v2\node_modules\.bin\\..\.pnpm\tsx@4.21.0\node_modules\tsx\dist\cli.mjs" src/server.ts' },
+    @{ Name = "node.exe"; CommandLine = '"C:\Program Files\nodejs\node.exe" --require C:\work\repos\aibyss-nautilus-v2\node_modules\.pnpm\tsx@4.21.0\node_modules\tsx\dist\preflight.cjs --import file:///C:/work/repos/aibyss-nautilus-v2/node_modules/.pnpm/tsx@4.21.0/node_modules/tsx/dist/loader.mjs src/server.ts' },
+    # irodori-TTS
+    @{ Name = "uv.exe"; CommandLine = '"C:\work\bin\uv.exe" run --directory C:\work\irodori --no-sync python C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' },
+    @{ Name = "python.exe"; CommandLine = '"C:\work\irodori\.venv\Scripts\python.exe" C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' },
+    @{ Name = "python.exe"; CommandLine = '"C:\work\python\cpython-3.10\python.exe" C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' }
+)
+
+# サービスに似ていても止めてはいけないものの形。
+$script:NotServiceShapes = @(
+    # 窓の pwsh（サービスを止めれば用が済む。閉じるのは窓を閉じる処理の役目）
+    @{ Name = "pwsh.exe"; CommandLine = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoExit -ExecutionPolicy Bypass -EncodedCommand JABIAG8AcwB0AA==' },
+    @{ Name = "pwsh.exe"; CommandLine = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoExit -ExecutionPolicy Bypass -Command $Host.UI.RawUI.WindowTitle = ''aibyss-c2-dev''; & ''C:\work\repos\aibyss-coral-chronicle\scripts\run_dev.ps1''' },
+    @{ Name = "pwsh.exe"; CommandLine = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoExit -ExecutionPolicy Bypass -Command $Host.UI.RawUI.WindowTitle = ''aibyss-irodori-dev''; & ''C:\work\repos\aibyss-lab-lounge\scripts\run_irodori_sidecar.ps1''' },
+    # L2 の窓と本体（aibyss stop は L2 を止めない）
+    @{ Name = "cmd.exe"; CommandLine = 'cmd  /k pwsh -NoProfile -ExecutionPolicy Bypass -File "C:\work\repos\aibyss-lab-lounge\scripts\run_dev.ps1" -WakeBackend bg-continuous -MaxTurns 0' },
+    @{ Name = "pwsh.exe"; CommandLine = 'pwsh -NoProfile -ExecutionPolicy Bypass -File "C:\work\repos\aibyss-lab-lounge\scripts\run_dev.ps1" -WakeBackend bg-continuous -MaxTurns 0' },
+    @{ Name = "uv.exe"; CommandLine = '"C:\work\bin\uv.exe" run --frozen --all-extras python -m lab_lounge.run_loop --wake-backend bg-continuous' },
+    @{ Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m lab_lounge.run_loop --wake-backend bg-continuous' },
+    # V2 の途中の cmd.exe と pnpm（子の後を追って終わる）
+    @{ Name = "cmd.exe"; CommandLine = 'C:\Windows\system32\cmd.exe /d /s /c tsx src/server.ts' },
+    @{ Name = "node.exe"; CommandLine = '"C:\Program Files\nodejs\node.exe" "C:\work\pnpm\bin\pnpm.cjs" dev' },
+    # V2 のテスト
+    @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\vitest\vitest.mjs" run src/__tests__/server.routes.test.ts' },
+    @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\vitest\vitest.mjs" run' },
+    # irodori-TTS のテスト
+    @{ Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m pytest tests/test_irodori_server.py' },
+    # 検索語にサービスの文字列を含むシェルとエディタ
+    @{ Name = "pwsh.exe"; CommandLine = 'pwsh -NoProfile -Command Select-String -Path README.md -Pattern coral_chronicle.main:app' },
+    @{ Name = "pwsh.exe"; CommandLine = 'pwsh -NoProfile -Command Get-ChildItem C:\work\repos\aibyss-nautilus-v2 src/server.ts' },
+    @{ Name = "bash.exe"; CommandLine = 'bash -c "grep -rn irodori_server.py ."' },
+    @{ Name = "bash.exe"; CommandLine = 'bash -c "grep -n listen C:/work/repos/aibyss-nautilus-v2 src/server.ts"' },
+    @{ Name = "Code.exe"; CommandLine = '"C:\work\Code.exe" "C:\work\repos\aibyss-nautilus-v2\src\server.ts"' },
+    # コマンドラインを読めないプロセス（管理者の窓のものなど）
+    @{ Name = "python.exe"; CommandLine = "" },
+    @{ Name = "node.exe"; CommandLine = $null }
+)
+
 function New-StopScriptCopy {
     <#
     .SYNOPSIS
-        既定のポートと窓のパターンを安全な値へ書き換えた stop-services.ps1 の写しを作る。
+        既定のポートと窓とプロセスのパターンを安全な値へ書き換えた stop-services.ps1 の写しを作る。
 
     .DESCRIPTION
         書き換える行が見つからなければ例外にする（書き換えないまま流さないように）。
+        WHY: stop はコマンドラインのパターンでプロセスを探して止める。既定のパターンのままだと、写しでも実サービスを止める。
 
     .OUTPUTS
         PSCustomObject（Script, WsDir）
@@ -39,7 +145,9 @@ function New-StopScriptCopy {
     $text = [System.IO.File]::ReadAllText($configPath)
     $portsPattern = '\$ports = @\{ Redis = 6379; Voicevox = 15021; C2Dev = 8101; C2Prod = 8100; V2Dev = 3200; V2Prod = 3200; Irodori = 18080 \}'
     $windowPattern = '\$windowTitlePattern = "\^aibyss-\(c2\|v2\|irodori\)-"'
-    foreach ($pattern in @($portsPattern, $windowPattern)) {
+    $servicePattern = '(?m)^\s*\$serviceProcessPattern = .*$'
+    $serviceNamesPattern = '(?m)^\s*\$serviceProcessNames = .*$'
+    foreach ($pattern in @($portsPattern, $windowPattern, $servicePattern, $serviceNamesPattern)) {
         if (-not [regex]::IsMatch($text, $pattern)) {
             throw "写しの書き換えの対象が見つかりません: $pattern"
         }
@@ -47,6 +155,8 @@ function New-StopScriptCopy {
     $safePorts = '$ports = @{ Redis = ' + (New-ReservedTcpPort) + '; Voicevox = ' + (New-ReservedTcpPort) + '; C2Dev = ' + (New-ReservedTcpPort) + '; C2Prod = ' + (New-ReservedTcpPort) + '; V2Dev = ' + (New-ReservedTcpPort) + '; V2Prod = ' + (New-ReservedTcpPort) + '; Irodori = ' + (New-ReservedTcpPort) + ' }'
     $text = [regex]::Replace($text, $portsPattern, { param($match) $safePorts })
     $text = [regex]::Replace($text, $windowPattern, { param($match) '$windowTitlePattern = "^aibyss-no-such-window-copy$"' })
+    $text = [regex]::Replace($text, $servicePattern, { param($match) '    $serviceProcessPattern = "^aibyss-no-such-process-copy$"' })
+    $text = [regex]::Replace($text, $serviceNamesPattern, { param($match) '    $serviceProcessNames = @("aibyss-no-such-process-copy.exe")' })
     [System.IO.File]::WriteAllText($configPath, $text, [System.Text.UTF8Encoding]::new($false))
     return [pscustomobject]@{ Script = Join-Path $scriptsDir "stop-services.ps1"; WsDir = $wsDir }
 }
@@ -66,7 +176,10 @@ function New-StopFixture {
         V2 の .env の行。
 
     .PARAMETER Omit
-        overrides から外すキー（window_title_pattern, ports.<キー>, repo_root）。
+        overrides から外すキー（window_title_pattern, service_process_pattern, ports.<キー>, repo_root）。
+
+    .PARAMETER Services
+        Suite のサービスとして扱う使い捨て（Start-DisposableListener の結果）。ここにないものは別のプログラムになる。
 
     .OUTPUTS
         PSCustomObject（Dir, RepoRoot, Ports, OverridesPath）
@@ -74,7 +187,8 @@ function New-StopFixture {
     param(
         [hashtable]$Ports = @{},
         [string[]]$V2EnvLines = @(),
-        [string[]]$Omit = @()
+        [string[]]$Omit = @(),
+        [object[]]$Services = @()
     )
 
     $sandbox = New-TestSandbox
@@ -98,6 +212,12 @@ function New-StopFixture {
         ports                = @{}
         # GUID 入りなので、どの実の窓のタイトルとも一致しない。
         window_title_pattern = "^aibyss-test-$([guid]::NewGuid().ToString('N'))$"
+        # 使い捨ては pwsh なので名前も差し替える。印は GUID なので、どの実のプロセスとも一致しない。
+        service_process_pattern = if ($Services.Count -gt 0) { @($Services | ForEach-Object { $_.Marker }) -join "|" } else { "aibyss-test-no-service-$([guid]::NewGuid().ToString('N'))" }
+        service_process_names = @("pwsh.exe")
+        # 実の L2 が動いていても知らせの有無が変わらないように、L2 の形も差し替える。
+        l2_process_pattern   = "aibyss-test-no-l2-$([guid]::NewGuid().ToString('N'))"
+        l2_process_names     = @("pwsh.exe")
         connect_timeout_ms   = 300
     }
     foreach ($name in $allPorts.Keys) {
@@ -105,7 +225,7 @@ function New-StopFixture {
             $overrides.ports[$name] = $allPorts[$name]
         }
     }
-    foreach ($key in @("repo_root", "window_title_pattern")) {
+    foreach ($key in @("repo_root", "window_title_pattern", "service_process_pattern")) {
         if ($key -in $Omit) {
             $overrides.Remove($key)
         }
@@ -149,6 +269,41 @@ function Get-StoppedDockerRule {
     )
 }
 
+function Assert-OverridesReachOnlyDisposables {
+    <#
+    .SYNOPSIS
+        差し替えのパターンに一致するのが、このテストの使い捨てだけであることを確かめる。違えば例外にして流さない。
+
+    .DESCRIPTION
+        WHY: stop はコマンドラインのパターンでプロセスを探して止める。写しでも、パターンが実のプロセスに当たれば
+        実サービスを止める。流す前に、読むだけで確かめる。
+
+    .PARAMETER OverridesPath
+        差し替えの JSON。パターンを差し替えていないものは、スクリプトが何もせずに終わるので確かめない。
+
+    .PARAMETER Processes
+        プロセスの一覧。省略すると Win32_Process を読む。
+
+    .PARAMETER OwnIds
+        このテストの使い捨ての PID。省略すると起動した分を使う。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$OverridesPath,
+        [object[]]$Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop),
+        [int[]]$OwnIds = @($script:DisposableChildren | ForEach-Object { $_.Id })
+    )
+
+    $overrides = Get-Content -LiteralPath $OverridesPath -Raw | ConvertFrom-Json -AsHashtable
+    if (-not $overrides.ContainsKey("service_process_pattern")) {
+        return
+    }
+    $names = if ($overrides.ContainsKey("service_process_names")) { @($overrides["service_process_names"]) } else { $script:DefaultConfig.ServiceProcessNames }
+    $strangers = @(Find-SuiteServiceProcess -Processes $Processes -Pattern $overrides["service_process_pattern"] -Names $names | Where-Object { [int]$_.ProcessId -notin $OwnIds })
+    if ($strangers.Count -gt 0) {
+        throw "差し替えのパターンが、このテストのものではないプロセスに一致するので流しません: $(@($strangers | ForEach-Object { "$($_.Name) PID=$($_.ProcessId)" }) -join ', ')"
+    }
+}
+
 function Invoke-StopServices {
     <#
     .SYNOPSIS
@@ -169,6 +324,7 @@ function Invoke-StopServices {
     param($Fixture, [hashtable[]]$DockerRules = (Get-StoppedDockerRule), [string[]]$Arguments = @())
 
     Assert-True (Test-Path -LiteralPath (Join-Path $script:FakeToolsDir "docker.cmd")) "偽の docker がないまま流さない"
+    Assert-OverridesReachOnlyDisposables -OverridesPath $Fixture.OverridesPath
     $scenario = New-FakeToolScenario -Directory $Fixture.Dir -Rules @{ docker = $DockerRules }
     $environment = Get-FakeToolEnvironment -Scenario $scenario -Extra @{ PATH = Get-PathWithoutRealDocker }
     $result = Invoke-ChildScript -ScriptPath $script:StopCopy.Script -Environment $environment -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
@@ -184,28 +340,35 @@ function Start-DisposableListener {
 
     .DESCRIPTION
         上限の秒数で自分で終わるので、テストが途中で落ちても残らない。
+        コマンドラインに GUID の印を持つ。New-StopFixture の -Services へ渡すと、この印で Suite のサービスとして扱う。
 
     .PARAMETER Address
         待ち受けるアドレス。
+
+    .PARAMETER Port
+        ポート。省略すると空きを選ぶ。
 
     .PARAMETER ClosesConnections
         受け付けた接続を、こちらから先に閉じる（相手の接続を受けたサービスが閉じたときと同じ）。
 
     .OUTPUTS
-        PSCustomObject（Process, Port）
+        PSCustomObject（Process, Port, Marker）
     #>
-    param([string]$Address = "127.0.0.1", [switch]$ClosesConnections)
+    param([string]$Address = "127.0.0.1", [int]$Port = 0, [switch]$ClosesConnections)
 
-    $port = Get-FreeTcpPort
-    if ($port -in $script:RealPorts) {
-        throw "実ポートです: $port"
+    if ($Port -eq 0) {
+        $Port = Get-FreeTcpPort
     }
+    if ($Port -in $script:RealPorts) {
+        throw "実ポートです: $Port"
+    }
+    $marker = "aibyss-test-svc-$([guid]::NewGuid().ToString('N'))"
     $serve = if ($ClosesConnections) {
         "`$end = (Get-Date).AddSeconds(120); while ((Get-Date) -lt `$end) { if (`$l.Pending()) { `$l.AcceptTcpClient().Close() } else { Start-Sleep -Milliseconds 20 } }"
     } else {
         "Start-Sleep -Seconds 120"
     }
-    $code = "`$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $port); `$l.Start(); $serve"
+    $code = "`$marker = '$marker'; `$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $Port); `$l.Start(); $serve"
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-Command", $code)) {
         $startInfo.ArgumentList.Add($argument)
@@ -216,13 +379,13 @@ function Start-DisposableListener {
     $script:DisposableChildren.Add($process)
 
     $deadline = (Get-Date).AddSeconds(30)
-    while (-not (Test-TcpPort -Address $Address -Port $port -TimeoutMs 300)) {
+    while (-not (Test-TcpPort -Address $Address -Port $Port -TimeoutMs 300)) {
         if ((Get-Date) -ge $deadline -or $process.HasExited) {
             throw "使い捨てのプロセスが listen しませんでした"
         }
         Start-Sleep -Milliseconds 100
     }
-    return [pscustomobject]@{ Process = $process; Port = $port }
+    return [pscustomobject]@{ Process = $process; Port = $Port; Marker = $marker }
 }
 
 function Stop-DisposableListeners {
@@ -326,6 +489,104 @@ Invoke-TestCase "port-still-open-on-a-specific-address-is-a-failure" {
     Assert-Match $failures[0].Reason "1 秒待っても port $port が閉じません"
 }
 
+# ─── サービスのプロセスの見分け方 ─────────────────────────────
+
+Invoke-TestCase "default-service-pattern-matches-the-real-shapes" {
+    foreach ($shape in $script:RealServiceShapes) {
+        Assert-True (Test-SuiteServiceProcess -Name $shape.Name -CommandLine $shape.CommandLine -Pattern $script:DefaultConfig.ServiceProcessPattern -Names $script:DefaultConfig.ServiceProcessNames) "$($shape.Name): $($shape.CommandLine)"
+    }
+}
+
+Invoke-TestCase "default-service-pattern-leaves-everything-else-alone" {
+    foreach ($shape in $script:NotServiceShapes) {
+        Assert-False (Test-SuiteServiceProcess -Name $shape.Name -CommandLine $shape.CommandLine -Pattern $script:DefaultConfig.ServiceProcessPattern -Names $script:DefaultConfig.ServiceProcessNames) "$($shape.Name): $($shape.CommandLine)"
+    }
+}
+
+Invoke-TestCase "process-names-compare-without-case" {
+    # Win32_Process の Name は大文字で返ることがある。
+    $pattern = $script:DefaultConfig.ServiceProcessPattern
+    Assert-True (Test-SuiteServiceProcess -Name "Python.EXE" -CommandLine $script:RealServiceShapes[2].CommandLine -Pattern $pattern -Names $script:DefaultConfig.ServiceProcessNames)
+}
+
+Invoke-TestCase "find-suite-service-process-picks-from-the-list" {
+    # 一覧は呼び出し側が渡すので、本物のプロセスに触らずに確かめられる。
+    $processes = @(
+        [pscustomobject]@{ ProcessId = 1; ParentProcessId = 0; Name = "python.exe"; CommandLine = "python -m svc-mark" },
+        [pscustomobject]@{ ProcessId = 2; ParentProcessId = 1; Name = "pwsh.exe"; CommandLine = "pwsh svc-mark" },
+        [pscustomobject]@{ ProcessId = 3; ParentProcessId = 1; Name = "python.exe"; CommandLine = "python other" },
+        [pscustomobject]@{ ProcessId = 4; ParentProcessId = 1; Name = "uv.exe"; CommandLine = "uv run svc-mark" },
+        [pscustomobject]@{ ProcessId = 5; ParentProcessId = 1; Name = "python.exe"; CommandLine = $null }
+    )
+    $found = @(Find-SuiteServiceProcess -Processes $processes -Pattern "svc-mark" -Names @("python.exe", "uv.exe") | ForEach-Object { $_.ProcessId })
+    Assert-Equal "1,4" ($found -join ",")
+
+    $excluded = @(Find-SuiteServiceProcess -Processes $processes -Pattern "svc-mark" -Names @("python.exe", "uv.exe") -ExcludeIds @(4) | ForEach-Object { $_.ProcessId })
+    Assert-Equal "1" ($excluded -join ",")
+
+    Assert-Equal 0 @(Find-SuiteServiceProcess -Processes @() -Pattern "svc-mark" -Names @("python.exe")).Count "一覧が空なら何も選ばない"
+}
+
+Invoke-TestCase "default-l2-pattern-matches-only-the-run-loop" {
+    $pattern = $script:DefaultConfig.L2ProcessPattern
+    $names = $script:DefaultConfig.L2ProcessNames
+    Assert-True (Test-SuiteServiceProcess -Name "python.exe" -CommandLine '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m lab_lounge.run_loop --wake-backend bg-continuous' -Pattern $pattern -Names $names)
+    Assert-False (Test-SuiteServiceProcess -Name "python.exe" -CommandLine '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m lab_lounge.preflight --static --profile dev' -Pattern $pattern -Names $names)
+    Assert-False (Test-SuiteServiceProcess -Name "pwsh.exe" -CommandLine 'pwsh -Command Select-String lab_lounge.run_loop' -Pattern $pattern -Names $names)
+}
+
+Invoke-TestCase "the-stop-copy-cannot-reach-real-shapes-by-default" {
+    # 差し替えの読み取りが壊れたときの最後の守り。写しの config.ps1 の既定を、写しの関数で読んで確かめる。
+    $sandbox = New-TestSandbox
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    $copyConfig = & {
+        . (Join-Path $script:StopCopyDir "lib/config.ps1")
+        Get-SuiteConfig -ScriptsDir $script:StopCopyDir -OverridesPath $overridesPath
+    }
+    foreach ($shape in $script:RealServiceShapes) {
+        Assert-False (Test-SuiteServiceProcess -Name $shape.Name -CommandLine $shape.CommandLine -Pattern $copyConfig.ServiceProcessPattern -Names $copyConfig.ServiceProcessNames) "写しの既定が一致します: $($shape.CommandLine)"
+    }
+    Assert-NotMatch "aibyss-c2-dev" $copyConfig.WindowTitlePattern
+    foreach ($name in $copyConfig.Ports.Keys) {
+        Assert-True ($copyConfig.Ports[$name] -notin $script:RealPorts) "写しの既定のポートが実ポートです: $name"
+    }
+}
+
+Invoke-TestCase "the-watch-sees-a-lost-process" {
+    Assert-NoRealServiceLost -Before @(1, 2) -After @(1, 2, 3)
+    Assert-NoRealServiceLost -Before @() -After @()
+    Assert-Throws { Assert-NoRealServiceLost -Before @(1, 2) -After @(1) } "消えたものに気づく"
+}
+
+Invoke-TestCase "the-watch-reads-the-real-shapes-from-the-list" {
+    $processes = @(
+        [pscustomobject]@{ ProcessId = 11; ParentProcessId = 1; Name = "python.exe"; CommandLine = $script:RealServiceShapes[3].CommandLine },
+        [pscustomobject]@{ ProcessId = 12; ParentProcessId = 1; Name = "node.exe"; CommandLine = $script:RealServiceShapes[5].CommandLine },
+        [pscustomobject]@{ ProcessId = 13; ParentProcessId = 1; Name = "pwsh.exe"; CommandLine = "pwsh -NoProfile" }
+    )
+    Assert-Equal "11,12" (@(Get-RealServiceProcessId -Processes $processes) -join ",")
+}
+
+Invoke-TestCase "overrides-that-reach-other-processes-are-refused" {
+    # 流す前の確認が、実物の形にも、他のシェルにも効くことを、偽の一覧で確かめる。
+    $sandbox = New-TestSandbox
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ service_process_pattern = "coral_chronicle|svc-mark"; service_process_names = @("python.exe", "pwsh.exe") } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    $realShape = [pscustomobject]@{ ProcessId = 21; ParentProcessId = 1; Name = "python.exe"; CommandLine = $script:RealServiceShapes[3].CommandLine }
+    $otherShell = [pscustomobject]@{ ProcessId = 22; ParentProcessId = 1; Name = "pwsh.exe"; CommandLine = "pwsh svc-mark" }
+    Assert-Throws { Assert-OverridesReachOnlyDisposables -OverridesPath $overridesPath -Processes @($realShape) -OwnIds @() } "実物の形に当たれば流さない"
+    Assert-Throws { Assert-OverridesReachOnlyDisposables -OverridesPath $overridesPath -Processes @($otherShell) -OwnIds @() } "他のシェルに当たれば流さない"
+    Assert-OverridesReachOnlyDisposables -OverridesPath $overridesPath -Processes @($otherShell) -OwnIds @(22)
+}
+
+Invoke-TestCase "service-patterns-are-not-written-in-the-scripts" {
+    # 差し替えを素通りして実のプロセスへ届かないように、パターンは設定からだけ読む。
+    foreach ($relative in @("stop-services.ps1", "lib/stop.ps1")) {
+        Assert-NotMatch (Get-Content -LiteralPath (Join-Path $script:ScriptsDir $relative) -Raw -Encoding UTF8) 'coral_chronicle|aibyss-nautilus-v2|irodori_server|lab_lounge\.run_loop' $relative
+    }
+}
+
 # ─── 窓を閉じる対象 ───────────────────────────────────────────
 
 Invoke-TestCase "window-pattern-matches-only-the-service-windows" {
@@ -382,12 +643,13 @@ Invoke-TestCase "missing-overrides-are-named" {
     @{
         repo_root            = $sandbox
         window_title_pattern = "^aibyss-test$"
+        service_process_pattern = "aibyss-test-no-such-process"
         ports                = @{ Redis = 20001; Voicevox = 20002; Irodori = 20003 }
         default_ports        = @{ C2Dev = 20004; C2Prod = 20005; V2 = 20006 }
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $viaDefaults -Encoding UTF8
     Assert-Equal 0 @(Get-MissingStopOverride -Config (Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $viaDefaults)).Count
 
-    foreach ($key in @("window_title_pattern", "repo_root", "ports.Irodori", "ports.C2Prod")) {
+    foreach ($key in @("window_title_pattern", "service_process_pattern", "repo_root", "ports.Irodori", "ports.C2Prod")) {
         $fixture = New-StopFixture -Omit @($key)
         $missing = @(Get-MissingStopOverride -Config (Get-SuiteConfig -ScriptsDir $script:StopCopyDir -OverridesPath $fixture.OverridesPath))
         Assert-True ($key -in $missing) "$key が足りないと分かる: $($missing -join ', ')"
@@ -404,7 +666,7 @@ Invoke-TestCase "missing-overrides-are-named" {
 Invoke-TestCase "incomplete-overrides-change-nothing" {
     # 足りないまま流すと実のポートや窓へ届くので、何もせずに終わる。
     $child = Start-DisposableListener
-    foreach ($key in @("window_title_pattern", "repo_root", "ports.Irodori", "ports.Voicevox")) {
+    foreach ($key in @("window_title_pattern", "service_process_pattern", "repo_root", "ports.Irodori", "ports.Voicevox")) {
         $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port } -Omit @($key)
         $run = Invoke-StopServices -Fixture $fixture -Arguments @("-StopRedis")
         Assert-Equal 2 $run.ExitCode "$key $($run.Text)"
@@ -431,7 +693,7 @@ Invoke-TestCase "all-stopped-exits-0-and-keeps-redis" {
 Invoke-TestCase "a-real-listener-is-really-stopped" {
     # Get-NetTCPConnection で持ち主を探し、Stop-Process で止め、接続で確かめる経路を本物で通す。
     $child = Start-DisposableListener
-    $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port }
+    $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port } -Services @($child)
     $run = Invoke-StopServices -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
@@ -453,7 +715,7 @@ Invoke-TestCase "closed-connections-on-the-port-do-not-get-in-the-way" {
         $client.Dispose()
     }
 
-    $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port }
+    $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port } -Services @($child)
     $run = Invoke-StopServices -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
@@ -463,7 +725,7 @@ Invoke-TestCase "closed-connections-on-the-port-do-not-get-in-the-way" {
 Invoke-TestCase "v2-on-a-specific-nic-is-stopped" {
     # 127.0.0.1 では届かないので、接続先を V2_HUD_HOST に合わせないと「停止済み」と言ってしまう。
     $child = Start-DisposableListener -Address "127.0.0.2"
-    $fixture = New-StopFixture -Ports @{ V2 = $child.Port } -V2EnvLines @("V2_HUD_HOST=127.0.0.2")
+    $fixture = New-StopFixture -Ports @{ V2 = $child.Port } -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -Services @($child)
     $run = Invoke-StopServices -Fixture $fixture
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
@@ -473,7 +735,7 @@ Invoke-TestCase "v2-on-a-specific-nic-is-stopped" {
 Invoke-TestCase "v2-of-both-modes-is-stopped" {
     $dev = Start-DisposableListener
     $prod = Start-DisposableListener
-    $sandbox = New-StopFixture
+    $sandbox = New-StopFixture -Services @($dev, $prod)
     $overrides = Get-Content -LiteralPath $sandbox.OverridesPath -Raw | ConvertFrom-Json -AsHashtable
     $overrides.ports.Remove("V2")
     $overrides.ports["V2Dev"] = $dev.Port
@@ -623,6 +885,11 @@ Invoke-TestCase "real-windows-are-untouched" {
     foreach ($id in $script:RealWindowsBefore) {
         Assert-True ($id -in $after) "実の窓のプロセスが消えました: $id"
     }
+}
+
+Invoke-TestCase "real-services-are-untouched" {
+    # 最後に確かめる。ここまでのどのテストも、実物の形のプロセスを止めていない。
+    Assert-NoRealServiceLost -Before $script:RealServicesBefore -After @(Get-RealServiceProcessId)
 }
 
 Stop-DisposableListeners

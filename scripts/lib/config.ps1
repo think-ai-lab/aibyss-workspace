@@ -31,6 +31,11 @@ function Get-SuiteConfig {
           pwsh_command        サービスの窓を開くコマンド（pwsh がない状況を再現するため。
                               pwsh は起動時に自分の場所を PATH へ足すので、PATH からは外せない）
           window_title_pattern stop が閉じる窓のタイトルの正規表現（テストから実の窓へ届かないように）
+          service_process_pattern stop が止めてよいプロセスのコマンドラインの正規表現（テストから実のサービスへ
+                              届かないように）
+          service_process_names stop が止めてよいプロセスの名前（python.exe など）
+          l2_process_pattern  stop が動いていると知らせる L2 のコマンドラインの正規表現（止めない）
+          l2_process_names    stop が動いていると知らせる L2 のプロセスの名前
 
     .PARAMETER ScriptsDir
         scripts ディレクトリの場所（呼び出し元の $PSScriptRoot）。
@@ -41,7 +46,8 @@ function Get-SuiteConfig {
     .OUTPUTS
         PSCustomObject。Ports は Redis, Voicevox, C2Dev, C2Prod, V2Dev, V2Prod, Irodori。
         PortProblems は読めないポートの設定（Key, Service, Reason）の一覧。
-        OverriddenKeys は差し替えた項目の名前（repo_root, window_title_pattern, ports.<キー>）の一覧
+        OverriddenKeys は差し替えた項目の名前（repo_root, window_title_pattern, service_process_pattern,
+        service_process_names, ports.<キー>）の一覧
     #>
     param(
         [Parameter(Mandatory)][string]$ScriptsDir,
@@ -61,6 +67,17 @@ function Get-SuiteConfig {
     $pwshCommand = "pwsh"
     # start-services.ps1 が開く窓のタイトル（aibyss-c2-dev など）。bat の窓のタイトル aibyss には一致しない。
     $windowTitlePattern = "^aibyss-(c2|v2|irodori)-"
+    # stop が止めてよいサービスのプロセスの形（lib/stop.ps1 の Test-SuiteServiceProcess）。C2 は uvicorn へ渡すアプリの
+    # 名前、V2 は V2 のリポジトリから動かす src/server.ts、irodori-TTS はサイドカーのファイル名で見分ける。
+    # WHY: V2 は src/server.ts で終わる形に絞る。テスト（src/__tests__/server.routes.test.ts など）を巻き込まないため。
+    #      irodori は \b で test_irodori_server.py を外す。
+    $serviceProcessPattern = '\bcoral_chronicle\.main:app\b|aibyss-nautilus-v2.*\bsrc[\\/]server\.ts["'']?\s*$|\birodori_server\.py\b'
+    # WHY: コマンドラインだけで選ぶと、検索語にこの文字列を含むシェルやエディタ（pwsh, bash など）まで止めてしまう。
+    #      サービスの連鎖に現れる名前だけに絞る。窓の pwsh と V2 の途中の cmd.exe は、子が終われば用が済むので含めない。
+    $serviceProcessNames = @("python.exe", "uv.exe", "uvicorn.exe", "node.exe")
+    # L2 は対話的に別の窓で動かすものなので止めない。動いていることだけを知らせる。
+    $l2ProcessPattern = '\blab_lounge\.run_loop\b'
+    $l2ProcessNames = @("python.exe")
 
     if ($OverridesPath) {
         $overrides = Get-Content -LiteralPath $OverridesPath -Raw | ConvertFrom-Json -AsHashtable
@@ -72,6 +89,10 @@ function Get-SuiteConfig {
                 "lan_timeout_ms"     { $lanTimeoutMs = [int]$overrides[$key] }
                 "pwsh_command"       { $pwshCommand = [string]$overrides[$key] }
                 "window_title_pattern" { $windowTitlePattern = [string]$overrides[$key]; [void]$overriddenKeys.Add($key) }
+                "service_process_pattern" { $serviceProcessPattern = [string]$overrides[$key]; [void]$overriddenKeys.Add($key) }
+                "service_process_names" { $serviceProcessNames = @($overrides[$key]); [void]$overriddenKeys.Add($key) }
+                "l2_process_pattern" { $l2ProcessPattern = [string]$overrides[$key] }
+                "l2_process_names"   { $l2ProcessNames = @($overrides[$key]) }
                 { $_ -in @("ports", "default_ports") } {
                     foreach ($name in $overrides[$key].Keys) {
                         # V2 は dev と prod の両方をまとめて差し替える略記。
@@ -140,6 +161,10 @@ function Get-SuiteConfig {
         PortProblems      = $portProblems.ToArray()
         OverriddenKeys    = @($overriddenKeys)
         WindowTitlePattern = $windowTitlePattern
+        ServiceProcessPattern = $serviceProcessPattern
+        ServiceProcessNames = $serviceProcessNames
+        L2ProcessPattern  = $l2ProcessPattern
+        L2ProcessNames    = $l2ProcessNames
         WaitSec           = $waitSec
         LanAddresses      = $lanAddresses
         ConnectTimeoutMs  = $connectTimeoutMs

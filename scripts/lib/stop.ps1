@@ -317,6 +317,75 @@ function Find-ServiceWindowProcess {
     return @($Processes | Where-Object { $_.MainWindowTitle -match $TitlePattern -and $_.ProcessName -in @("pwsh", "powershell") })
 }
 
+function Test-SuiteServiceProcess {
+    <#
+    .SYNOPSIS
+        プロセスの名前とコマンドラインが、指定の形に一致するかを返す。
+
+    .DESCRIPTION
+        コマンドラインを読めないプロセス（管理者の窓のものなど、値が空になる）は一致しないと扱う。
+        WHY: Suite のサービスだと確かめられないものを止めない。
+
+    .PARAMETER Name
+        プロセスの名前（Win32_Process の Name。python.exe など）。
+
+    .PARAMETER CommandLine
+        プロセスのコマンドライン（Win32_Process の CommandLine）。
+
+    .PARAMETER Pattern
+        コマンドラインの正規表現（Get-SuiteConfig の ServiceProcessPattern）。
+
+    .PARAMETER Names
+        プロセスの名前の一覧（Get-SuiteConfig の ServiceProcessNames）。
+
+    .OUTPUTS
+        bool
+    #>
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Name = "",
+        [AllowNull()][AllowEmptyString()][string]$CommandLine = "",
+        [Parameter(Mandatory)][string]$Pattern,
+        [Parameter(Mandatory)][string[]]$Names
+    )
+
+    if (-not $CommandLine.Trim()) {
+        return $false
+    }
+    return ($Name -in $Names -and $CommandLine -match $Pattern)
+}
+
+function Find-SuiteServiceProcess {
+    <#
+    .SYNOPSIS
+        プロセスの一覧から、指定の形に一致するものを選ぶ。
+
+    .PARAMETER Processes
+        プロセスの一覧（ProcessId, Name, CommandLine を持つもの。Win32_Process の結果）。
+
+    .PARAMETER Pattern
+        コマンドラインの正規表現。
+
+    .PARAMETER Names
+        プロセスの名前の一覧。
+
+    .PARAMETER ExcludeIds
+        選ばないプロセスの ID。
+
+    .OUTPUTS
+        一致したプロセスの配列
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Processes = @(),
+        [Parameter(Mandatory)][string]$Pattern,
+        [Parameter(Mandatory)][string[]]$Names,
+        [int[]]$ExcludeIds = @()
+    )
+
+    return @($Processes | Where-Object {
+        $_.ProcessId -notin $ExcludeIds -and (Test-SuiteServiceProcess -Name $_.Name -CommandLine $_.CommandLine -Pattern $Pattern -Names $Names)
+    })
+}
+
 function Get-MissingStopOverride {
     <#
     .SYNOPSIS
@@ -324,7 +393,8 @@ function Get-MissingStopOverride {
 
     .DESCRIPTION
         WHY: 差し替えは、動いている実サービスを巻き込まずにテストするための口。stop はプロセスを本当に
-        止めるので、ポートや窓のパターンが 1 つでも既定のままだと、テストが実のサービスや窓を止めてしまう。
+        止めるので、ポートや窓やプロセスのパターンが 1 つでも既定のままだと、テストが実のサービスや窓を
+        止めてしまう。
 
     .PARAMETER Config
         Get-SuiteConfig の結果。
@@ -334,6 +404,6 @@ function Get-MissingStopOverride {
     #>
     param([Parameter(Mandatory)]$Config)
 
-    $required = @("repo_root", "window_title_pattern") + @($Config.Ports.Keys | Sort-Object | ForEach-Object { "ports.$_" })
+    $required = @("repo_root", "window_title_pattern", "service_process_pattern") + @($Config.Ports.Keys | Sort-Object | ForEach-Object { "ports.$_" })
     return @($required | Where-Object { $_ -notin $Config.OverriddenKeys })
 }
