@@ -478,6 +478,119 @@ function Find-SuiteServiceProcess {
     })
 }
 
+function Stop-LeftoverServiceProcess {
+    <#
+    .SYNOPSIS
+        ポートごとの処理の後に残っている Suite のサービスを、コマンドラインで探して止める。
+
+    .DESCRIPTION
+        WHY: ポートの処理は今の設定の接続先しか見ない。ポートやアドレスを書き換える前に起動したサービス、シェルの
+        環境変数だけで変えて起動したサービス、.env.dev を退避した後の dev のサービスは、動いたままなのに「停止済み」と
+        出る。続けて start すると 2 つ目が開き、同じ consumer group のイベントが 2 つへ分かれて字幕が抜ける。
+
+        見つかってもすぐには止めない。親（uv.exe から python.exe までの連鎖）は子の後を追って終わるので、SettleSec
+        待っても消えないものだけを、設定の外で動いていたものとして止める。
+        止まったかは一覧で確かめる。既に終わっていると Stop-Process は失敗するが、止める必要がないので失敗にしない。
+
+    .PARAMETER Pattern
+        コマンドラインの正規表現（Get-SuiteConfig の ServiceProcessPattern）。
+
+    .PARAMETER Names
+        プロセスの名前の一覧（Get-SuiteConfig の ServiceProcessNames）。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER ListProcesses
+        プロセスの一覧（Find-SuiteServiceProcess へ渡す形）を返す処理。読めなければ例外で知らせる。
+
+    .PARAMETER StopProcess
+        PID を受け取り、そのプロセスを止める処理。失敗は例外で知らせる。
+
+    .PARAMETER ExcludeIds
+        止めないプロセスの ID（stop を流している自分と親）。
+
+    .PARAMETER SettleSec
+        親が後を追って終わるのを待つ上限。
+
+    .PARAMETER StopTimeoutSec
+        止めた後、一覧から消えるのを待つ上限。
+
+    .PARAMETER PollMs
+        一覧を読み直す間隔。
+
+    .OUTPUTS
+        none / stopped / failed のいずれか
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Pattern,
+        [Parameter(Mandatory)][string[]]$Names,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)][scriptblock]$ListProcesses,
+        [Parameter(Mandatory)][scriptblock]$StopProcess,
+        [int[]]$ExcludeIds = @(),
+        [int]$SettleSec = 3,
+        [int]$StopTimeoutSec = 5,
+        [int]$PollMs = 200
+    )
+
+    $failureName = "設定の外のサービス"
+    $listingProblem = "プロセスの一覧を読めないので、設定の外で動いているサービスを確かめられません"
+    $readLeftovers = { @(Find-SuiteServiceProcess -Processes @(& $ListProcesses) -Pattern $Pattern -Names $Names -ExcludeIds $ExcludeIds) }
+
+    try {
+        $leftovers = @(& $readLeftovers)
+        $settleDeadline = (Get-Date).AddSeconds($SettleSec)
+        while ($leftovers.Count -gt 0 -and (Get-Date) -lt $settleDeadline) {
+            Start-Sleep -Milliseconds $PollMs
+            $leftovers = @(& $readLeftovers)
+        }
+    } catch {
+        Add-Failure -List $Failures -Name $failureName -Reason "${listingProblem}: $($_.Exception.Message)"
+        return "failed"
+    }
+    if ($leftovers.Count -eq 0) {
+        Write-Host "  なし" -ForegroundColor Gray
+        return "none"
+    }
+
+    # 親だけを止めても子は残るので、一致したものを全部止める。
+    $stopErrors = @{}
+    foreach ($leftover in $leftovers) {
+        try {
+            & $StopProcess ([int]$leftover.ProcessId)
+        } catch {
+            $stopErrors[[int]$leftover.ProcessId] = $_.Exception.Message
+        }
+    }
+
+    $leftoverIds = @($leftovers | ForEach-Object { [int]$_.ProcessId })
+    $stopDeadline = (Get-Date).AddSeconds($StopTimeoutSec)
+    try {
+        do {
+            $remainingIds = @(& $readLeftovers | ForEach-Object { [int]$_.ProcessId } | Where-Object { $_ -in $leftoverIds })
+            if ($remainingIds.Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds $PollMs
+        } while ((Get-Date) -lt $stopDeadline)
+    } catch {
+        Add-Failure -List $Failures -Name $failureName -Reason "${listingProblem}: $($_.Exception.Message)"
+        return "failed"
+    }
+
+    foreach ($leftover in $leftovers) {
+        $id = [int]$leftover.ProcessId
+        if ($id -in $remainingIds) {
+            $reason = if ($stopErrors.ContainsKey($id)) { ": $($stopErrors[$id])" } else { "" }
+            Add-Failure -List $Failures -Name $failureName -Reason "$($leftover.Name) PID=$id を止められません$reason" -Detail @("タスク マネージャーなどで止めてから流し直してください")
+        } elseif (-not $stopErrors.ContainsKey($id)) {
+            Write-Host "  設定の外で動いていた $($leftover.Name) PID=${id}: 停止" -ForegroundColor Green
+        }
+    }
+    return $(if ($remainingIds.Count -gt 0) { "failed" } else { "stopped" })
+}
+
 function Get-MissingStopOverride {
     <#
     .SYNOPSIS

@@ -71,6 +71,9 @@ function Find-PortOwner {
     return @(Select-PortOwnerId -Rows @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue) -Address $Address)
 }
 
+$stopProcess = { param($ProcessId) Stop-Process -Id $ProcessId -Force -ErrorAction Stop }
+$listProcesses = { Get-CimInstance Win32_Process -ErrorAction Stop }
+
 $stopArguments = @{
     Failures         = $failures
     ConnectTimeoutMs = $cfg.ConnectTimeoutMs
@@ -80,7 +83,7 @@ $stopArguments = @{
         $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
         return (Test-SuiteServiceProcess -Name $owner.Name -CommandLine $owner.CommandLine -Pattern $cfg.ServiceProcessPattern -Names $cfg.ServiceProcessNames)
     }
-    StopProcess      = { param($ProcessId) Stop-Process -Id $ProcessId -Force -ErrorAction Stop }
+    StopProcess      = $stopProcess
 }
 
 # ─── 設定の問題 ───────────────────────────────────────────────
@@ -114,6 +117,11 @@ foreach ($endpoint in @(Get-V2EndpointCandidate -Config $cfg)) {
 # ─── irodori-TTS サイドカー (opt-in 起動分。未起動なら no-op) ──────
 Write-Host "[irodori-TTS] サイドカー..." -ForegroundColor Yellow
 [void](Stop-ListeningService -Label "irodori-TTS" -Port $cfg.Ports.Irodori @stopArguments)
+
+# ─── 設定の外で動いているサービス ─────────────────────────────
+
+Write-Host "[確認] 設定の外で動いているサービス..." -ForegroundColor Yellow
+[void](Stop-LeftoverServiceProcess -Pattern $cfg.ServiceProcessPattern -Names $cfg.ServiceProcessNames -Failures $failures -ListProcesses $listProcesses -StopProcess $stopProcess -ExcludeIds @($PID))
 
 # ─── VOICEVOX (docker container) ──────────────────────────────
 

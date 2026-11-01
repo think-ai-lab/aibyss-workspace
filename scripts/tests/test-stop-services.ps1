@@ -172,8 +172,14 @@ function New-StopFixture {
     .PARAMETER Ports
         既定（押さえた閉じたポート）の代わりに使うポート。
 
+    .PARAMETER DefaultPorts
+        ports の代わりに default_ports で差し替えるポート（各サービスの .env からポートを読むテスト用）。
+
     .PARAMETER V2EnvLines
         V2 の .env の行。
+
+    .PARAMETER C2EnvLines
+        C2 の .env の行。
 
     .PARAMETER Omit
         overrides から外すキー（window_title_pattern, service_process_pattern, ports.<キー>, repo_root）。
@@ -186,7 +192,9 @@ function New-StopFixture {
     #>
     param(
         [hashtable]$Ports = @{},
+        [hashtable]$DefaultPorts = @{},
         [string[]]$V2EnvLines = @(),
+        [string[]]$C2EnvLines = @(),
         [string[]]$Omit = @(),
         [object[]]$Services = @()
     )
@@ -194,14 +202,18 @@ function New-StopFixture {
     $sandbox = New-TestSandbox
     $repoRoot = Join-Path $sandbox "repos"
     $v2Dir = Join-Path $repoRoot "aibyss-nautilus-v2"
-    New-Item -ItemType Directory -Force -Path $v2Dir, (Join-Path $repoRoot "aibyss-coral-chronicle") | Out-Null
+    $c2Dir = Join-Path $repoRoot "aibyss-coral-chronicle"
+    New-Item -ItemType Directory -Force -Path $v2Dir, $c2Dir | Out-Null
     if ($V2EnvLines.Count -gt 0) {
         Set-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
+    }
+    if ($C2EnvLines.Count -gt 0) {
+        Set-Content -LiteralPath (Join-Path $c2Dir ".env") -Value $C2EnvLines -Encoding UTF8
     }
 
     $allPorts = @{}
     foreach ($name in @("Redis", "Voicevox", "C2Dev", "C2Prod", "V2", "Irodori")) {
-        $allPorts[$name] = if ($Ports.ContainsKey($name)) { $Ports[$name] } else { New-ReservedTcpPort }
+        $allPorts[$name] = if ($Ports.ContainsKey($name)) { $Ports[$name] } elseif ($DefaultPorts.ContainsKey($name)) { $DefaultPorts[$name] } else { New-ReservedTcpPort }
         if ($allPorts[$name] -in $script:RealPorts) {
             throw "実ポートへ向けています: $name = $($allPorts[$name])"
         }
@@ -221,8 +233,14 @@ function New-StopFixture {
         connect_timeout_ms   = 300
     }
     foreach ($name in $allPorts.Keys) {
-        if ("ports.$name" -notin $Omit) {
+        if ("ports.$name" -notin $Omit -and -not $DefaultPorts.ContainsKey($name)) {
             $overrides.ports[$name] = $allPorts[$name]
+        }
+    }
+    if ($DefaultPorts.Count -gt 0) {
+        $overrides["default_ports"] = @{}
+        foreach ($name in $DefaultPorts.Keys) {
+            $overrides.default_ports[$name] = $DefaultPorts[$name]
         }
     }
     foreach ($key in @("repo_root", "window_title_pattern", "service_process_pattern")) {
@@ -386,6 +404,52 @@ function Start-DisposableListener {
         Start-Sleep -Milliseconds 100
     }
     return [pscustomobject]@{ Process = $process; Port = $Port; Marker = $marker }
+}
+
+function Start-DisposableChain {
+    <#
+    .SYNOPSIS
+        親の pwsh と、待ち受ける子の pwsh を起動する（サービスの uv から python までの連鎖と同じ形）。
+
+    .DESCRIPTION
+        親は子を待つだけで、子が終われば後を追って終わる。どちらもコマンドラインに印を持つ（スクリプトの名前に入れる）。
+        上限の秒数で自分で終わるので、テストが途中で落ちても残らない。
+
+    .OUTPUTS
+        PSCustomObject（Parent, Child, Port, Marker）
+    #>
+    $port = Get-FreeTcpPort
+    if ($port -in $script:RealPorts) {
+        throw "実ポートです: $port"
+    }
+    $marker = "aibyss-test-svc-$([guid]::NewGuid().ToString('N'))"
+    $sandbox = New-TestSandbox
+    $pwsh = (Get-Process -Id $PID).Path
+    $childPidPath = Join-Path $sandbox "child.pid"
+    $childScript = Join-Path $sandbox "$marker-child.ps1"
+    $parentScript = Join-Path $sandbox "$marker-parent.ps1"
+    Set-Content -LiteralPath $childScript -Encoding UTF8 -Value "Set-Content -LiteralPath '$childPidPath' -Value `$PID; `$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port); `$l.Start(); Start-Sleep -Seconds 120"
+    Set-Content -LiteralPath $parentScript -Encoding UTF8 -Value "& '$pwsh' -NoProfile -NonInteractive -File '$childScript'"
+
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
+    foreach ($argument in @("-NoProfile", "-NonInteractive", "-File", $parentScript)) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $parent = [System.Diagnostics.Process]::Start($startInfo)
+    $script:DisposableChildren.Add($parent)
+
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-TcpPort -Port $port -TimeoutMs 300) -or -not (Test-Path -LiteralPath $childPidPath)) {
+        if ((Get-Date) -ge $deadline -or $parent.HasExited) {
+            throw "使い捨ての連鎖が listen しませんでした"
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    $child = Get-Process -Id ([int](Get-Content -LiteralPath $childPidPath -Raw))
+    $script:DisposableChildren.Add($child)
+    return [pscustomobject]@{ Parent = $parent; Child = $child; Port = $port; Marker = $marker }
 }
 
 function Stop-DisposableListeners {
@@ -668,6 +732,123 @@ Invoke-TestCase "service-patterns-are-not-written-in-the-scripts" {
     }
 }
 
+# ─── 設定の外で動いているサービスを探す判定 ───────────────────
+
+function New-FakeServiceProcess {
+    <#
+    .SYNOPSIS
+        Win32_Process の代わりになる、偽のプロセスの行を作る。
+
+    .PARAMETER Id
+        プロセスの ID。
+
+    .OUTPUTS
+        PSCustomObject（ProcessId, ParentProcessId, Name, CommandLine）
+    #>
+    param([Parameter(Mandatory)][int]$Id)
+    return [pscustomobject]@{ ProcessId = $Id; ParentProcessId = 1; Name = "python.exe"; CommandLine = "python svc-mark" }
+}
+
+$script:LeftoverArguments = @{ Pattern = "svc-mark"; Names = @("python.exe"); PollMs = 10 }
+
+Invoke-TestCase "no-leftover-stops-nothing" {
+    $failures = New-FailureList
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 5 `
+        -ListProcesses { @() } -StopProcess { throw "止めない" }
+    Assert-Equal "none" $outcome
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "parents-that-follow-their-child-are-not-stopped" {
+    # 親は子の後を追って終わる。待っている間に消えたものを、設定の外で動いていたものとして止めない。
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $listCalls = [ref]0
+    $stopCalled = [ref]$false
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 5 `
+        -ListProcesses { $listCalls.Value++; if ($listCalls.Value -ge 3) { @() } else { $fakeRows } } `
+        -StopProcess { $stopCalled.Value = $true }
+    Assert-Equal "none" $outcome
+    Assert-False $stopCalled.Value
+    Assert-Equal 3 $listCalls.Value "消えるまで読み直す"
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "a-leftover-that-stays-is-stopped-and-confirmed" {
+    $failures = New-FailureList
+    $fakeRows = @((New-FakeServiceProcess -Id 7), (New-FakeServiceProcess -Id 8))
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 `
+        -ListProcesses { $fakeRows | Where-Object { $_.ProcessId -notin $stoppedIds } } `
+        -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) }
+    Assert-Equal "stopped" $outcome
+    Assert-Equal "7,8" ($stoppedIds -join ",")
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "a-leftover-that-will-not-stop-is-a-failure" {
+    # Stop-Process が成功しても、一覧から消えるまでは止まったと言わない。
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 -StopTimeoutSec 1 `
+        -ListProcesses { $fakeRows } -StopProcess { }
+    Assert-Equal "failed" $outcome
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason "python\.exe PID=7 を止められません"
+}
+
+Invoke-TestCase "a-stop-error-on-a-running-leftover-is-listed-with-the-reason" {
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 -StopTimeoutSec 1 `
+        -ListProcesses { $fakeRows } -StopProcess { throw "access denied" }
+    Assert-Equal "failed" $outcome
+    Assert-Match $failures[0].Reason "python\.exe PID=7 を止められません: access denied"
+}
+
+Invoke-TestCase "a-leftover-that-exited-on-its-own-is-not-a-failure" {
+    # 親を止める前に、親が子の後を追って終わっていると、Stop-Process は失敗する。止める必要がないので失敗にしない。
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $stopCalled = [ref]$false
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 `
+        -ListProcesses { if ($stopCalled.Value) { @() } else { $fakeRows } } `
+        -StopProcess { $stopCalled.Value = $true; throw "Cannot find a process" }
+    Assert-Equal "stopped" $outcome
+    Assert-True $stopCalled.Value
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "a-listing-error-is-a-failure-and-stops-nothing" {
+    # 一覧が読めないのに「停止完了」と言わない。
+    $failures = New-FailureList
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 `
+        -ListProcesses { throw "WMI が読めません" } -StopProcess { throw "止めない" }
+    Assert-Equal "failed" $outcome
+    Assert-Match $failures[0].Reason "WMI が読めません"
+}
+
+Invoke-TestCase "a-listing-error-after-stopping-is-a-failure" {
+    # 止まったかを確かめられないのに「停止」と言わない。
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $stopCalled = [ref]$false
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 0 `
+        -ListProcesses { if ($stopCalled.Value) { throw "WMI が読めません" } else { $fakeRows } } `
+        -StopProcess { $stopCalled.Value = $true }
+    Assert-Equal "failed" $outcome
+    Assert-Match $failures[0].Reason "WMI が読めません"
+}
+
+Invoke-TestCase "excluded-ids-are-not-leftovers" {
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures -SettleSec 5 -ExcludeIds @(7) `
+        -ListProcesses { $fakeRows } -StopProcess { throw "止めない" }
+    Assert-Equal "none" $outcome
+    Assert-Equal 0 $failures.Count
+}
+
 # ─── 窓を閉じる対象 ───────────────────────────────────────────
 
 Invoke-TestCase "window-pattern-matches-only-the-service-windows" {
@@ -768,6 +949,7 @@ Invoke-TestCase "all-stopped-exits-0-and-keeps-redis" {
     Assert-Match $run.Text '稼働継続'
     Assert-Match $run.Text '停止完了'
     Assert-NotMatch $run.Text '\[FAIL\]'
+    Assert-NotMatch $run.Text '設定の外で動いていた'
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^(stop|compose)' }).Count
 }
 
@@ -870,6 +1052,96 @@ Invoke-TestCase "v2-of-both-modes-is-stopped" {
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-True ($dev.Process.WaitForExit(5000)) "dev の V2"
     Assert-True ($prod.Process.WaitForExit(5000)) "prod の V2"
+}
+
+function Assert-LeftoverStopped {
+    <#
+    .SYNOPSIS
+        設定の外で動いていた使い捨てが止まり、緑で終わったことを確かめる。
+
+    .PARAMETER Run
+        Invoke-StopServices の結果。
+
+    .PARAMETER Child
+        Start-DisposableListener の結果。
+    #>
+    param($Run, $Child)
+    Assert-Equal 0 $Run.ExitCode $Run.Text
+    Assert-True ($Child.Process.WaitForExit(5000)) "動いたままです: $($Run.Text)"
+    Assert-False (Test-TcpPort -Port $Child.Port -TimeoutMs 300)
+    Assert-Match $Run.Text "設定の外で動いていた pwsh\.exe PID=$($Child.Process.Id): 停止"
+    Assert-Match $Run.Text '停止完了'
+}
+
+Invoke-TestCase "a-c2-left-behind-when-env-dev-is-moved-away-is-stopped" {
+    # .env.dev を退避すると、dev の設定は .env の prod のポートへ読み替わり、dev のポートの C2 を誰も見ない。
+    $devC2 = Start-DisposableListener
+    $prodPort = New-ReservedTcpPort
+    $fixture = New-StopFixture -DefaultPorts @{ C2Dev = $devC2.Port; C2Prod = $prodPort } -C2EnvLines @("C2_API_PORT=$prodPort") -Services @($devC2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Match $run.Text "C2 \(dev\) \(port $prodPort\): 停止済み"
+    Assert-LeftoverStopped -Run $run -Child $devC2
+}
+
+Invoke-TestCase "a-v2-started-before-the-port-was-rewritten-is-stopped" {
+    # 動作中に .env の V2_HUD_PORT を書き換えた。古いプロセスが残ると、次の start で V2 が 2 つになる。
+    $oldV2 = Start-DisposableListener
+    $newPort = New-ReservedTcpPort
+    $fixture = New-StopFixture -DefaultPorts @{ V2 = $oldV2.Port } -V2EnvLines @("V2_HUD_PORT=$newPort") -Services @($oldV2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Match $run.Text "V2 HUD \(port $newPort\): 停止済み"
+    Assert-LeftoverStopped -Run $run -Child $oldV2
+}
+
+Invoke-TestCase "a-v2-started-before-the-host-was-rewritten-is-stopped" {
+    # V2_HUD_HOST を loopback から特定の NIC へ書き換えた。指定のアドレスへは繋がらないので、閉じて見える。
+    $v2 = Start-DisposableListener
+    $fixture = New-StopFixture -Ports @{ V2 = $v2.Port } -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -Services @($v2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Match $run.Text "V2 HUD \(port $($v2.Port)\): 停止済み"
+    Assert-LeftoverStopped -Run $run -Child $v2
+}
+
+Invoke-TestCase "a-v2-started-with-a-port-only-in-the-shell-is-stopped" {
+    # 起動したシェルの V2_HUD_PORT だけで変えた。.env には書いていないので、別のシェルの stop にはポートが分からない。
+    $v2 = Start-DisposableListener
+    $fixture = New-StopFixture -Services @($v2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Match $run.Text "V2 HUD \(port $($fixture.Ports.V2)\): 停止済み"
+    Assert-LeftoverStopped -Run $run -Child $v2
+}
+
+Invoke-TestCase "a-process-that-does-not-match-keeps-running-outside-the-settings" {
+    $other = Start-DisposableListener
+    $fixture = New-StopFixture
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-False $other.Process.HasExited "パターンに一致しないものは止めない"
+    Assert-NotMatch $run.Text "PID=$($other.Process.Id)"
+    $other.Process.Kill()
+}
+
+Invoke-TestCase "a-parent-follows-its-child-and-the-stop-stays-green" {
+    # ポートの持ち主は連鎖の一番内側の子だけ。親は後を追って終わるので、失敗にならない。
+    $chain = Start-DisposableChain
+    $fixture = New-StopFixture -Ports @{ C2Dev = $chain.Port } -Services @($chain)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "C2 \(dev\) \(port $($chain.Port), pwsh PID=$($chain.Child.Id)\): 停止"
+    Assert-True ($chain.Child.WaitForExit(5000)) "子"
+    Assert-True ($chain.Parent.WaitForExit(5000)) "親"
+}
+
+Invoke-TestCase "a-whole-chain-outside-the-settings-is-stopped" {
+    # どちらのポートも設定にない。親を止めただけでは子が残るので、一致したものを全部止める。
+    $chain = Start-DisposableChain
+    $fixture = New-StopFixture -Services @($chain)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-True ($chain.Child.WaitForExit(5000)) "子"
+    Assert-True ($chain.Parent.WaitForExit(5000)) "親"
+    Assert-Match $run.Text "設定の外で動いていた pwsh\.exe PID=$($chain.Child.Id): 停止"
+    Assert-False (Test-TcpPort -Port $chain.Port -TimeoutMs 300)
 }
 
 Invoke-TestCase "unreadable-port-is-listed-without-probing" {
