@@ -39,7 +39,7 @@ $RunScript = Get-RunScriptName -Mode $Mode
 $ModeEnvFile = if ($Mode -eq "dev") { ".env.dev" } else { ".env" }
 $C2Port = if ($Mode -eq "dev") { $cfg.Ports.C2Dev } else { $cfg.Ports.C2Prod }
 
-# WHY: OBS を別の PC で動かすときは V2 だけを LAN へ出す。指定があるときは loopback 限定の確認から外す。
+# WHY: V2 のアドレスとポートはモードごとに違うことがある（OBS を別の PC で動かすときは V2 だけを LAN へ出す）。
 $V2Endpoint = Get-V2Endpoint -Config $cfg -Mode $Mode
 $V2Port = $V2Endpoint.Port
 $V2Address = $V2Endpoint.Address
