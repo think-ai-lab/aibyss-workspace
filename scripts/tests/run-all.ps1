@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.5
 <#
 .SYNOPSIS
     scripts/tests の pwsh テストをすべて流す。

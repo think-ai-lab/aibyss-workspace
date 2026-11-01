@@ -137,6 +137,15 @@ Invoke-TestCase "scripts-run-in-pwsh-only" {
     Assert-NotMatch (Get-Content -LiteralPath (Join-Path $script:ScriptsDir "start-services.ps1") -Raw) 'powershell\.exe' "フォールバックを残さない"
 }
 
+Invoke-TestCase "scripts-that-need-empty-environment-values-require-7-5" {
+    # 7.4 以前の .NET では空文字の環境変数を作れず、スモークは前提を通ったあとで止まる。check-all と run-all は
+    # そのスモークのテストを流すので同じ。入口の #Requires で分かるようにする。
+    foreach ($relative in @("smoke-real-e2e.ps1", "smoke-grounded-e2e.ps1", "check-all.ps1", "tests/run-all.ps1")) {
+        $required = (Read-ScriptAst -Path (Join-Path $script:ScriptsDir $relative)).Ast.ScriptRequirements.RequiredPSVersion
+        Assert-Equal ([version]"7.5") $required $relative
+    }
+}
+
 Invoke-TestCase "bats-are-ascii-crlf-and-relative" {
     foreach ($bat in $script:Bats) {
         Assert-AsciiCrlf -Path $bat.FullName

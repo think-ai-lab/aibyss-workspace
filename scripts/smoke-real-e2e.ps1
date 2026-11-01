@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.5
 <#
 .SYNOPSIS
     A.I.byss Suite — real E2E スモークテスト

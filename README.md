@@ -84,7 +84,7 @@ Suite の起動と点検は `scripts/` のコマンドで行います。`start`,
 
 | 必要なもの | 用途 | 備考 |
 |---|---|---|
-| [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)（`pwsh`） | 全スクリプト | Windows PowerShell 5.1 では動きません（BOM のない UTF-8 の `.ps1` を読めないため）。`winget install Microsoft.PowerShell` で入ります |
+| [PowerShell 7.5 以上](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)（`pwsh`） | 全スクリプト | Windows PowerShell 5.1 では動きません（BOM のない UTF-8 の `.ps1` を読めないため）。7.4 以前では、スモークと `check-all` が動きません（空文字の環境変数を作れないため）。`winget install Microsoft.PowerShell` で入ります |
 | Docker Desktop | Redis / VOICEVOX | 動いていないと `start` は即 `exit 1` になります |
 | uv / pnpm / Node.js | 各サービスとテスト | Node.js の版は V2 の `package.json` の `engines` に従います |
 

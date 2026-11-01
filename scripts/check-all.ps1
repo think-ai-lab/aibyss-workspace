@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.5
 <#
 .SYNOPSIS
     全リポのテストを流し、失敗の集合を既知の失敗と比べて終了コードで返す。
