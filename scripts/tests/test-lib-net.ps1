@@ -368,6 +368,31 @@ Invoke-TestCase "v2-endpoint-uses-the-host-and-port-of-the-mode" {
     Assert-Equal $null $dev.HostProblem
 }
 
+Invoke-TestCase "v2-endpoint-candidates-list-dev-first-without-duplicates" {
+    $differ = @(Get-V2EndpointCandidate -Config (New-ConfigFixture -V2Env @("V2_HUD_HOST=192.0.2.5", "V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_HOST=127.0.0.1", "V2_HUD_PORT=13201")))
+    Assert-Equal 2 $differ.Count
+    Assert-Equal "http://127.0.0.1:13201" $differ[0].Url
+    Assert-Equal "http://192.0.2.5:13200" $differ[1].Url
+    Assert-False $differ[0].IsLan
+    Assert-True $differ[1].IsLan
+
+    # 0.0.0.0 と 127.0.0.1 は同じ接続先。どちらかが LAN へ出す指定なら、OBS の確認の対象にする。
+    $same = @(Get-V2EndpointCandidate -Config (New-ConfigFixture -V2Env @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_HOST=127.0.0.1")))
+    Assert-Equal 1 $same.Count
+    Assert-Equal "http://127.0.0.1:13200" $same[0].Url
+    Assert-True $same[0].IsLan
+}
+
+Invoke-TestCase "v2-endpoint-candidates-skip-what-cannot-be-probed" {
+    $candidates = @(Get-V2EndpointCandidate -Config (New-ConfigFixture -V2Env @("V2_HUD_HOST=::1", "V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_HOST=127.0.0.1")))
+    Assert-Equal 1 $candidates.Count
+    Assert-Equal "dev" $candidates[0].Mode
+
+    $unreadable = @(Get-V2EndpointCandidate -Config (New-ConfigFixture -V2Env @("V2_HUD_PORT=not-a-port") -V2EnvDev @("V2_HUD_PORT=13201")))
+    Assert-Equal 1 $unreadable.Count
+    Assert-Equal 13201 $unreadable[0].Port
+}
+
 Invoke-TestCase "v2-endpoint-reports-an-ipv6-host" {
     $config = New-ConfigFixture -V2Env @("V2_HUD_HOST=::1")
     Assert-Match (Get-V2Endpoint -Config $config -Mode "prod").HostProblem 'IPv4 のアドレスを書いてください'

@@ -107,10 +107,13 @@ function Invoke-StatusScript {
     .PARAMETER V2EnvLines
         V2 の .env に足す行。
 
+    .PARAMETER V2EnvDevLines
+        V2 の .env.dev に足す行。
+
     .OUTPUTS
         PSCustomObject（ExitCode, Text, Scenario）
     #>
-    param([hashtable[]]$DockerRules, [hashtable]$Ports, [hashtable]$DefaultPorts = @{}, [string[]]$V2EnvLines = @())
+    param([hashtable[]]$DockerRules, [hashtable]$Ports, [hashtable]$DefaultPorts = @{}, [string[]]$V2EnvLines = @(), [string[]]$V2EnvDevLines = @())
 
     $sandbox = New-TestSandbox
     $repoRoot = Join-Path $sandbox "repos"
@@ -123,6 +126,9 @@ function Invoke-StatusScript {
     }
     if ($V2EnvLines.Count -gt 0) {
         Add-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
+    }
+    if ($V2EnvDevLines.Count -gt 0) {
+        Add-Content -LiteralPath (Join-Path $v2Dir ".env.dev") -Value $V2EnvDevLines -Encoding UTF8
     }
     $overridesPath = Join-Path $sandbox "overrides.json"
     @{ repo_root = $repoRoot; ports = $Ports; default_ports = $DefaultPorts; connect_timeout_ms = 300 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
@@ -272,7 +278,56 @@ Invoke-TestCase "status-ipv6-host-is-shown-as-a-setting-problem" {
     $ports = New-StatusPorts
     $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=::1")
     Assert-Equal 0 $run.ExitCode $run.Text
-    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 設定が無効 ※ .*IPv4 のアドレスを書いてください'
+    Assert-Match $run.Text 'V2 HUD\s+port \?\s*: 設定が無効 ※ .*IPv4 のアドレスを書いてください'
+}
+
+Invoke-TestCase "status-finds-v2-at-the-address-of-prod" {
+    # .env と .env.dev でアドレスが違っても、動いている V2 を「停止」と言わない。
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":1,"loopback":0,"lan":1}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -V2EnvDevLines @("V2_HUD_HOST=127.0.0.1")
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:events \(prod の設定と一致\)'
+    Assert-Match $run.Text 'OBS などからの接続 : 1 件'
+    Assert-NotMatch $run.Text 'V2 HUD\s+port \d+\s*: 停止'
+}
+
+Invoke-TestCase "status-finds-v2-at-the-port-of-prod" {
+    $ports = New-StatusPorts
+    $prodPort = $ports.V2
+    $devPort = Get-FreeTcpPort
+    $defaults = @{ V2 = Get-FreeTcpPort }
+    $ports.Remove("V2")
+    [void](Start-FakeHttpServer -Port $prodPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort") -V2EnvDevLines @("V2_HUD_PORT=$devPort")
+    Assert-Match $run.Text "V2 HUD\s+port $prodPort\s*: 正常"
+}
+
+Invoke-TestCase "status-shows-the-first-v2-that-connects" {
+    $ports = New-StatusPorts
+    $prodPort = $ports.V2
+    $devPort = Get-FreeTcpPort
+    $defaults = @{ V2 = Get-FreeTcpPort }
+    $ports.Remove("V2")
+    [void](Start-FakeHttpServer -Port $prodPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $devPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort") -V2EnvDevLines @("V2_HUD_PORT=$devPort")
+    Assert-Match $run.Text "V2 HUD\s+port $devPort\s*: 正常"
+    Assert-NotMatch $run.Text "V2 HUD\s+port $prodPort"
+}
+
+Invoke-TestCase "status-says-stopped-when-no-candidate-connects" {
+    $ports = New-StatusPorts
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -V2EnvDevLines @("V2_HUD_HOST=127.0.0.3")
+    Assert-Match $run.Text "V2 HUD\s+port $($ports.V2)\s*: 停止"
+    Assert-NotMatch $run.Text 'OBS などからの接続'
+}
+
+Invoke-TestCase "status-points-out-obs-when-either-setting-is-lan" {
+    # どちらのモードで動いているかは接続先からは分からないので、LAN へ出す指定が片方でもあれば案内する。
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=0.0.0.0") -V2EnvDevLines @("V2_HUD_HOST=127.0.0.1")
+    Assert-Match $run.Text 'README の確認手順'
 }
 
 Invoke-TestCase "status-missing-stream-has-no-groups" {

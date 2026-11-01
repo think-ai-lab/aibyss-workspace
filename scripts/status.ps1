@@ -165,18 +165,26 @@ if (-not (Show-PortProblem -Name "C2 (dev)" -Key "C2Dev")) {
 }
 
 # WHY: 特定の NIC だけで待ち受けているときは 127.0.0.1 では届かない。指定があればそこを見る。
-$v2Endpoint = Get-V2Endpoint -Config $cfg -Mode "dev"
+#      どちらのモードで動いているかは分からないので、両方の設定の接続先を順に試す。
 $v2Streams = @{
     dev  = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "dev"
     prod = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "prod"
 }
+foreach ($key in @("V2Dev", "V2Prod")) {
+    [void](Show-PortProblem -Name "V2 HUD" -Key $key)
+}
+$v2HostProblems = @(@("dev", "prod") | ForEach-Object { (Get-V2Endpoint -Config $cfg -Mode $_).HostProblem } | Where-Object { $_ } | Select-Object -Unique)
+foreach ($problem in $v2HostProblems) {
+    Write-StatusLine -Name "V2 HUD" -Port "?" -Text "設定が無効 ※ $problem" -Color Red
+}
+
+$v2Candidates = @(Get-V2EndpointCandidate -Config $cfg)
+$v2Endpoint = $v2Candidates | Where-Object { Test-TcpPort -Address $_.Address -Port $_.Port -TimeoutMs $cfg.ConnectTimeoutMs } | Select-Object -First 1
 $v2Health = $null
-if (-not (Show-PortProblem -Name "V2 HUD" -Key "V2Dev")) {
-    if ($v2Endpoint.HostProblem) {
-        Write-StatusLine -Name "V2 HUD" -Port $v2Endpoint.Port -Text "設定が無効 ※ $($v2Endpoint.HostProblem)" -Color Red
-    } else {
-        $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
-    }
+if ($v2Endpoint) {
+    $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
+} elseif ($v2Candidates.Count -gt 0) {
+    Write-StatusLine -Name "V2 HUD" -Port $v2Candidates[0].Port -Text "停止" -Color Gray
 }
 
 # WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。

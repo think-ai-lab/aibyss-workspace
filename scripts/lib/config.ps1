@@ -354,6 +354,41 @@ function Get-V2Endpoint {
     }
 }
 
+function Get-V2EndpointCandidate {
+    <#
+    .SYNOPSIS
+        動いている V2 のモードが分からないときに試す接続先を、順に返す。
+
+    .DESCRIPTION
+        WHY: status と stop はモードを受け取らない。.env と .env.dev でアドレスやポートが違うと、片方だけを
+        見たのでは、動いている V2 を「停止」と言う。dev, prod の順に並べ、同じ接続先は 1 つにまとめる。
+        まとめたときの IsLan は、どちらかが LAN へ出す指定なら真にする（OBS の確認を見落とさないように）。
+        接続を試せないもの（ポートが読めない、IPv6 のアドレス）は含めない。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .OUTPUTS
+        Get-V2Endpoint の結果の配列
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $candidates = [System.Collections.Generic.List[pscustomobject]]::new()
+    foreach ($mode in @("dev", "prod")) {
+        $endpoint = Get-V2Endpoint -Config $Config -Mode $mode
+        if ($null -eq $endpoint.Port -or $endpoint.HostProblem) {
+            continue
+        }
+        $same = @($candidates | Where-Object { $_.Url -eq $endpoint.Url })
+        if ($same.Count -gt 0) {
+            $same[0].IsLan = $same[0].IsLan -or $endpoint.IsLan
+            continue
+        }
+        $candidates.Add($endpoint)
+    }
+    return $candidates.ToArray()
+}
+
 function Test-V2HudHostIsLan {
     <#
     .SYNOPSIS
