@@ -22,7 +22,8 @@
     環境の変更は子プロセスにだけ渡す。このスクリプトを流したシェルの環境は変わらない:
       PYTHON_DOTENV_DISABLED=1, DOTENV_CONFIG_PATH は存在しないファイル,
       REDIS_URL は閉じたポート, REDIS_STREAM_KEY は外す,
-      LangSmith は止める, 継承した LLM の接続先は外す
+      LangSmith は止める, 継承した LLM の接続先は外す,
+      PYTEST_ADDOPTS, PYTEST_PLUGINS, NODE_OPTIONS と、C2_ と V2_ で始まる名前は外す
 
 .PARAMETER Only
     流すリポを絞る（l2, c2, v2, ws をカンマ区切りで）。既定は全部。
@@ -108,6 +109,16 @@ $ChildEnvironment = @{
     OPENAI_BASE_URL        = $null
     OPENAI_API_BASE        = $null
     GOOGLE_GEMINI_BASE_URL = $null
+    # WHY: 調査で立てた PYTEST_ADDOPTS="-k ..." が親に残っていると、一部のテストだけが流れて PASS になる。
+    #      NODE_OPTIONS は vitest と tsc の動きを変える。関門の結果を、流したシェルの状態で変えない。
+    PYTEST_ADDOPTS         = $null
+    PYTEST_PLUGINS         = $null
+    NODE_OPTIONS           = $null
+}
+# WHY: run スクリプトは .env をプロセスの環境へ読み込むので、同じシェルで流すと C2 と V2 の設定が残り、正常なテストが
+#      赤くなる（C2_EMBEDDING_MODEL など）。名前は機能の追加で増えるので、列挙せず親の環境を走査して外す。
+foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(C2|V2)_' } | ForEach-Object { $_.Name })) {
+    $ChildEnvironment[$name] = $null
 }
 
 $Steps = [System.Collections.Generic.List[pscustomobject]]::new()

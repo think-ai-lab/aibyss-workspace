@@ -300,7 +300,11 @@ function New-CheckFixture {
         $vitestRule["copy_to_arg"] = "--outputFile=(.+)"
     }
 
-    $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv @("PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") -Rules @{
+    $captureEnv = @(
+        "PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
+        "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "AIBYSS_NOT_C2_NAME"
+    )
+    $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv $captureEnv -Rules @{
         uv   = @(
             $l2Rule,
             @{ match = "pytest .*c2-pytest\.xml"; copy_from = $c2JunitPath; copy_to_arg = "--junitxml=(.+)" },
@@ -417,6 +421,11 @@ Invoke-TestCase "children-get-the-isolated-environment" {
     $fixture = New-CheckFixture
     $environment = Get-FakeToolEnvironment -Scenario $fixture.Scenario -Extra @{
         REDIS_URL = "redis://192.0.2.1:6379"; REDIS_STREAM_KEY = "aibyss:events"; ANTHROPIC_BASE_URL = "http://192.0.2.1:9"
+        # 調査で立てたまま残っていると、流れるテストが黙って減り、一部だけで PASS になる。
+        PYTEST_ADDOPTS = "-k only_this_one"; PYTEST_PLUGINS = "no_such_plugin"; NODE_OPTIONS = "--max-old-space-size=1"
+        # run スクリプトを流したシェルに残ると、サービスの設定がテストの結果を変える。
+        C2_EMBEDDING_MODEL = "voyage-3.5"; C2_DB_PATH = "data/c2.db"; V2_HUD_PORT = "13200"; V2_HUD_HOST = "192.0.2.1"
+        AIBYSS_NOT_C2_NAME = "kept"
     }
     [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
         "-Only", "l2,v2", "-RepoRoot", $fixture.RepoRoot, "-KnownFailuresPath", $fixture.KnownPath, "-ReportDir", $fixture.ReportDir
@@ -432,6 +441,10 @@ Invoke-TestCase "children-get-the-isolated-environment" {
         Assert-Equal $null $call.env.REDIS_STREAM_KEY
         Assert-Equal $null $call.env.ANTHROPIC_BASE_URL
         Assert-Equal "false" $call.env.LANGSMITH_TRACING
+        foreach ($name in @("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST")) {
+            Assert-Equal $null $call.env.$name "$name を子へ渡さない: $($call.tool) $($call.joined)"
+        }
+        Assert-Equal "kept" $call.env.AIBYSS_NOT_C2_NAME "接頭辞が違う名前は外さない"
     }
 }
 
