@@ -123,7 +123,7 @@ C2 と V2 のポートの既定は 8101（C2 の dev）, 8100（C2 の prod）, 
 ════════════════════════════════════════════════════════════
  起動できていません (2 件)
 ════════════════════════════════════════════════════════════
-[FAIL] C2: port 8101 は listen 中ですが /health が 200 ではありません (HTTP 503 status=degraded reason=consumer_stale last_read_age_sec=12.3)
+[FAIL] C2: port 8101 は listen 中ですが /health が 200 ではありません (HTTP 503 status=degraded stream=aibyss:events-dev reason=consumer_stale last_read_age_sec=12.3)
        動いているプロセスを止めてから流し直してください (aibyss stop)
 [FAIL] VOICEVOX: docker run が失敗しました (exit 125)
        port 15021 は Windows の除外レンジに入っています (excludedportrange: 15000       15099)
