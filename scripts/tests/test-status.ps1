@@ -1,0 +1,245 @@
+# status.ps1 と、Redis を読む部品のテスト。Redis へは接続しない（redis-cli の出力は偽の docker が返す）。
+param([string]$ResultPath = "")
+
+. (Join-Path $PSScriptRoot "_harness.ps1")
+foreach ($lib in @("redis")) {
+    . (Join-Path $script:ScriptsDir "lib/$lib.ps1")
+}
+
+$script:StatusScript = Join-Path $script:ScriptsDir "status.ps1"
+
+$groupsTwo = "name`ncg-c2-prod`nconsumers`n1`npending`n0`nlast-delivered-id`n1700000000000-0`nentries-read`n42`nlag`n3`nname`ncg-v2`nconsumers`n1`npending`n2`nlast-delivered-id`n1700000000000-0`nentries-read`n45`nlag`n0`n"
+
+# ─── 許可リスト ───────────────────────────────────────────────
+
+Invoke-TestCase "allowed-redis-commands-pass" {
+    Assert-RedisCommandAllowed -Command @("INFO", "server")
+    Assert-RedisCommandAllowed -Command @("XLEN", "aibyss:events")
+    Assert-RedisCommandAllowed -Command @("XINFO", "GROUPS", "aibyss:events")
+    Assert-RedisCommandAllowed -Command @("xinfo", "groups", "aibyss:events-dev")
+}
+
+Invoke-TestCase "forbidden-redis-commands-are-refused" {
+    # 実発話や端末名が出るものは流せない。
+    $forbidden = @(
+        @("XRANGE", "aibyss:events", "-", "+"),
+        @("XREVRANGE", "aibyss:events", "+", "-"),
+        @("XREAD", "STREAMS", "aibyss:events", "0"),
+        @("XREADGROUP", "GROUP", "g", "c", "STREAMS", "aibyss:events", ">"),
+        @("XINFO", "STREAM", "aibyss:events"),
+        @("XINFO", "CONSUMERS", "aibyss:events", "cg-c2"),
+        @("MONITOR"),
+        @("CONFIG", "GET", "*"),
+        @("CLIENT", "LIST"),
+        @("INFO"),
+        @("INFO", "clients"),
+        @("INFO", "everything"),
+        @("KEYS", "*"),
+        @("FLUSHALL")
+    )
+    foreach ($command in $forbidden) {
+        Assert-Throws { Assert-RedisCommandAllowed -Command $command } "流してはいけない: $($command -join ' ')"
+    }
+}
+
+Invoke-TestCase "invoke-refuses-before-calling-docker" {
+    Assert-Throws { Invoke-RedisReadOnly -Command @("XRANGE", "aibyss:events", "-", "+") -WorkingDirectory "." }
+}
+
+# ─── 出力の読み取り ───────────────────────────────────────────
+
+Invoke-TestCase "info-reads-only-the-version" {
+    $text = "# Server`r`nredis_version:7.4.12`r`nredis_git_sha1:00000000`r`nos:Linux 6.6`r`n"
+    Assert-Equal "7.4.12" (ConvertFrom-RedisInfoVersion -Text $text)
+    Assert-Equal $null (ConvertFrom-RedisInfoVersion -Text "")
+}
+
+Invoke-TestCase "xinfo-groups-reads-each-group" {
+    $groups = @(ConvertFrom-XInfoGroups -Text $groupsTwo)
+    Assert-Equal 2 $groups.Count
+    Assert-Equal "cg-c2-prod" $groups[0].Name
+    Assert-Equal 3 $groups[0].Lag
+    Assert-Equal 0 $groups[0].Pending
+    Assert-Equal 1 $groups[0].Consumers
+    Assert-Equal "cg-v2" $groups[1].Name
+    Assert-Equal 0 $groups[1].Lag
+    Assert-Equal 2 $groups[1].Pending
+}
+
+Invoke-TestCase "xinfo-groups-nil-lag-is-unknown" {
+    # nil は --raw だと空行になる。行がずれないこと。
+    $text = "name`ncg-c2`nconsumers`n1`npending`n0`nlast-delivered-id`n1-0`nentries-read`n`nlag`n`nname`ncg-v2`nconsumers`n2`npending`n5`nlast-delivered-id`n1-0`nentries-read`n1`nlag`n7`n"
+    $groups = @(ConvertFrom-XInfoGroups -Text $text)
+    Assert-Equal 2 $groups.Count
+    Assert-Equal $null $groups[0].Lag
+    Assert-Equal "cg-v2" $groups[1].Name
+    Assert-Equal 7 $groups[1].Lag
+    Assert-Equal 5 $groups[1].Pending
+}
+
+Invoke-TestCase "xinfo-groups-missing-stream-is-empty" {
+    Assert-Equal 0 @(ConvertFrom-XInfoGroups -Text "ERR no such key`n").Count
+    Assert-Equal 0 @(ConvertFrom-XInfoGroups -Text "").Count
+}
+
+Invoke-TestCase "redis-integer-reads-digits-only" {
+    Assert-Equal 123 (ConvertFrom-RedisInteger -Text "123`r`n")
+    Assert-Equal $null (ConvertFrom-RedisInteger -Text "ERR wrong")
+    Assert-Equal $null (ConvertFrom-RedisInteger -Text "")
+}
+
+# ─── status.ps1 全体 ──────────────────────────────────────────
+
+function Invoke-StatusScript {
+    <#
+    .SYNOPSIS
+        偽のコマンドとポートの差し替えで status.ps1 を流す。
+
+    .PARAMETER DockerRules
+        docker の振る舞い。
+
+    .PARAMETER Ports
+        ポートの差し替え。
+
+    .PARAMETER V2EnvLines
+        V2 の .env に書く行。
+
+    .OUTPUTS
+        PSCustomObject（ExitCode, Text, Scenario）
+    #>
+    param([hashtable[]]$DockerRules, [hashtable]$Ports, [string[]]$V2EnvLines = @())
+
+    $sandbox = New-TestSandbox
+    $repoRoot = Join-Path $sandbox "repos"
+    $v2Dir = Join-Path $repoRoot "aibyss-nautilus-v2"
+    New-Item -ItemType Directory -Force -Path $v2Dir | Out-Null
+    if ($V2EnvLines.Count -gt 0) {
+        Set-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
+    }
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $repoRoot; ports = $Ports; connect_timeout_ms = 300 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+
+    $scenario = New-FakeToolScenario -Directory $sandbox -Rules @{ docker = $DockerRules }
+    $result = Invoke-ChildScript -ScriptPath $script:StatusScript -Environment (Get-FakeToolEnvironment -Scenario $scenario) -Arguments @("-OverridesPath", $overridesPath)
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Scenario = $scenario }
+}
+
+function New-StatusPorts {
+    <#
+    .SYNOPSIS
+        全部が空きのポートの組を作る。
+
+    .OUTPUTS
+        hashtable
+    #>
+    return @{
+        Redis = Get-FreeTcpPort; Voicevox = Get-FreeTcpPort; C2Dev = Get-FreeTcpPort
+        C2Prod = Get-FreeTcpPort; V2 = Get-FreeTcpPort; Irodori = Get-FreeTcpPort
+    }
+}
+
+$healthyRedisRules = @(
+    @{ match = "INFO server"; stdout = "redis_version:7.4.12`nos:SECRET-OS-LINE`n" },
+    @{ match = "XLEN aibyss:events-dev"; stdout = "11`n" },
+    @{ match = "XLEN aibyss:events"; stdout = "22`n" },
+    @{ match = "XINFO GROUPS aibyss:events-dev"; stdout = "name`ncg-c2-dev`nconsumers`n1`npending`n0`nlast-delivered-id`n1-0`nentries-read`n1`nlag`n0`n" },
+    @{ match = "XINFO GROUPS aibyss:events"; stdout = $groupsTwo },
+    @{ match = "^ps --format"; stdout = "  aibyss-workspace-redis-1: Up 2 hours`n  other: Up 1 hour`n" }
+)
+
+Invoke-TestCase "status-shows-health-clients-and-redis" {
+    $ports = New-StatusPorts
+    [void](Start-FakeTcpListener -Port $ports.Redis)
+    [void](Start-FakeHttpServer -Port $ports.Voicevox -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } })
+    [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.5}' } })
+    [void](Start-FakeHttpServer -Port $ports.C2Prod -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stale","last_read_age_sec":30.5}' } })
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":3,"loopback":1,"lan":2}}' } })
+
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 正常 \(最後の読み取り 1\.5 秒前\)'
+    Assert-Match $run.Text 'C2 \(prod\)\s+port \d+\s*: 異常'
+    Assert-Match $run.Text 'consumer_stale'
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常'
+    Assert-Match $run.Text 'OBS などからの接続 : 2 件 \(同じ機械から 1 件\)'
+    Assert-Match $run.Text 'VOICEVOX\s+port \d+\s*: 起動 \(0\.26\.0\)'
+    Assert-Match $run.Text 'irodori-TTS\s+port \d+\s*: 停止'
+    Assert-Match $run.Text 'redis_version : 7\.4\.12'
+    Assert-Match $run.Text 'aibyss:events : XLEN 22'
+    Assert-Match $run.Text 'aibyss:events-dev : XLEN 11'
+    Assert-Match $run.Text 'cg-c2-prod\s+lag 3'
+    Assert-Match $run.Text 'cg-v2\s+lag 0'
+    Assert-Match $run.Text 'cg-c2-dev\s+lag 0'
+    Assert-Match $run.Text 'aibyss-workspace-redis-1: Up 2 hours'
+    Assert-NotMatch $run.Text 'other: Up'
+    Assert-NotMatch $run.Text 'SECRET-OS-LINE' "INFO server は版だけを出す"
+}
+
+Invoke-TestCase "status-only-runs-allowed-redis-commands" {
+    $ports = New-StatusPorts
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    $execCalls = @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match 'redis-cli' })
+    Assert-Equal 5 $execCalls.Count "INFO 1 回、ストリームごとに XLEN と XINFO GROUPS"
+    foreach ($call in $execCalls) {
+        Assert-Match $call.joined '^compose exec -T redis redis-cli --raw (INFO server|XLEN aibyss:events(-dev)?|XINFO GROUPS aibyss:events(-dev)?)$'
+    }
+}
+
+Invoke-TestCase "status-v2-degraded-and-stopped-c2" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","redis":{"sub":false,"pub":true},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Equal 0 $run.ExitCode
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 異常'
+    Assert-Match $run.Text 'redis\.sub=false'
+    Assert-Match $run.Text 'consumer=stopped'
+    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 停止'
+}
+
+Invoke-TestCase "status-old-process-without-health-is-abnormal" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{})
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 異常'
+    Assert-Match $run.Text 'HTTP 404'
+}
+
+Invoke-TestCase "status-no-obs-with-lan-host-is-pointed-out" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":1,"loopback":1,"lan":0}}' } })
+    $withHost = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=0.0.0.0")
+    Assert-Match $withHost.Text 'OBS などからの接続 : 0 件'
+    Assert-Match $withHost.Text 'README の確認手順'
+
+    $withoutHost = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Match $withoutHost.Text 'OBS などからの接続 : 0 件'
+    Assert-NotMatch $withoutHost.Text 'README の確認手順' "LAN へ出していないなら指摘しない"
+}
+
+Invoke-TestCase "status-missing-stream-has-no-groups" {
+    $ports = New-StatusPorts
+    $rules = @(
+        @{ match = "INFO server"; stdout = "redis_version:7.4.12`n" },
+        @{ match = "XLEN"; stdout = "0`n" },
+        @{ match = "XINFO GROUPS"; stdout = "ERR no such key`n"; exit = 1 },
+        @{ match = "^ps --format"; stdout = "" }
+    )
+    $run = Invoke-StatusScript -DockerRules $rules -Ports $ports
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'group なし'
+    Assert-Match $run.Text '関連 container なし'
+}
+
+Invoke-TestCase "status-redis-down-does-not-crash" {
+    $ports = New-StatusPorts
+    $rules = @(
+        @{ match = "redis-cli"; exit = 1; stderr = "service `"redis`" is not running" },
+        @{ match = "^ps --format"; exit = 1 }
+    )
+    $run = Invoke-StatusScript -DockerRules $rules -Ports $ports
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '読めません'
+    Assert-Match $run.Text 'Redis\s+port \d+\s*: 停止'
+}
+
+Complete-TestFile -ResultPath $ResultPath
