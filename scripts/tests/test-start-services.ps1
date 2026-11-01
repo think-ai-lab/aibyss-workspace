@@ -19,6 +19,9 @@ function New-StartFixture {
     .PARAMETER OmitC2DevEnv
         C2 の .env.dev を置かない。
 
+    .PARAMETER LanAddresses
+        LAN 側のアドレスとして試すもの。
+
     .PARAMETER PortsInEnvFiles
         C2 と V2 のポートを overrides の ports ではなく .env に書く（C2 は .env が prod、.env.dev が dev）。
         どれも OS に選ばせた高位ポート。既定のポートも default_ports で高位へ差し替えるので、
@@ -30,6 +33,7 @@ function New-StartFixture {
     param(
         [string[]]$V2EnvLines = @(),
         [switch]$OmitC2DevEnv,
+        [string[]]$LanAddresses = @("127.0.0.2"),
         [switch]$PortsInEnvFiles
     )
 
@@ -81,7 +85,7 @@ function New-StartFixture {
         ports              = $overridePorts
         default_ports      = $defaultPorts
         wait_sec           = @{ Voicevox = 1; Irodori = 1; C2 = 1; V2 = 1 }
-        lan_addresses      = @("127.0.0.2")
+        lan_addresses      = @($LanAddresses)
         connect_timeout_ms = 500
         lan_timeout_ms     = 400
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
@@ -604,6 +608,24 @@ Invoke-TestCase "all-interfaces-ipv6-host-is-allowed" {
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text '確認から外します'
+}
+
+Invoke-TestCase "no-lan-address-does-not-claim-loopback-only" {
+    # LAN へ接続を試していないのに「loopback のみを確認」と緑で言わない。
+    $fixture = New-StartFixture -LanAddresses @()
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'LAN の確認なし'
+    Assert-NotMatch $run.Text 'loopback のみを確認'
+}
+
+Invoke-TestCase "lan-address-checked-says-loopback-only" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Match $run.Text 'loopback のみを確認'
+    Assert-NotMatch $run.Text 'LAN の確認なし'
 }
 
 Invoke-TestCase "v2-lan-clients-zero-is-a-yellow-note-not-a-failure" {

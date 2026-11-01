@@ -338,8 +338,9 @@ function Invoke-ExposureCheck {
 
     # WHY: if の結果は要素が 1 つだと配列でなくなるので、全体を @() で包む。
     $lanAddresses = @(if ($null -ne $Config.LanAddresses) { $Config.LanAddresses } else { Get-LocalLanAddress })
+    # WHY: LAN へ接続を試していないのに「loopback のみ」と緑で言うと、アドレスの読み取りが壊れても気づけない。
     if ($lanAddresses.Count -eq 0) {
-        Write-Host "  LAN 側のアドレスがないので、接続での確認は省きます" -ForegroundColor Gray
+        Write-Host "  LAN の確認なし: LAN 側のアドレスが見つからないので、接続での確認を省きました" -ForegroundColor Yellow
     }
     $reachable = @(Get-ReachableLanTarget -Ports @($GuardedPorts.Keys) -Addresses $lanAddresses -TimeoutMs $Config.LanTimeoutMs)
     foreach ($target in $reachable) {
@@ -356,7 +357,7 @@ function Invoke-ExposureCheck {
         }
     }
 
-    if ($Failures.Count -eq $countBefore) {
+    if ($Failures.Count -eq $countBefore -and $lanAddresses.Count -gt 0) {
         Write-Host "  loopback のみを確認 (port $(@($GuardedPorts.Keys | Sort-Object) -join ', '))" -ForegroundColor Green
     }
 }

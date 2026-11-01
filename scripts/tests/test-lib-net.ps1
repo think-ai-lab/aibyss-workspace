@@ -56,6 +56,20 @@ Invoke-TestCase "local-lan-addresses-exclude-loopback" {
     }
 }
 
+Invoke-TestCase "local-lan-addresses-match-another-source" {
+    # 本番の LAN 露出の確認はこの関数だけに頼っている。常に空を返すように壊れると、確認を省いたまま緑になる。
+    # 別の情報源が LAN のアドレスを持たない機械（NIC がない環境）では、何も確かめない。
+    $others = @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) | Where-Object {
+        $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and -not $_.ToString().StartsWith("127.") -and -not $_.ToString().StartsWith("169.254.")
+    } | ForEach-Object { $_.ToString() })
+    if ($others.Count -gt 0) {
+        $found = @(Get-LocalLanAddress)
+        $common = @($others | Where-Object { $_ -in $found })
+        # 実際のアドレスはテストのログに残さない。件数だけを出す。
+        Assert-True ($common.Count -ge 1) "別の情報源の $($others.Count) 件のうち、Get-LocalLanAddress の $($found.Count) 件に含まれるものがありません"
+    }
+}
+
 $netshSample = @"
 
 プロトコル tcp ポート除外範囲
