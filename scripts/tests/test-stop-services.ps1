@@ -366,13 +366,16 @@ function Start-DisposableListener {
     .PARAMETER Port
         ポート。省略すると空きを選ぶ。
 
+    .PARAMETER AlsoAddress
+        同じポートで待ち受ける 2 つ目のアドレス（1 つのプロセスが一覧に 2 行を持つ形）。
+
     .PARAMETER ClosesConnections
         受け付けた接続を、こちらから先に閉じる（相手の接続を受けたサービスが閉じたときと同じ）。
 
     .OUTPUTS
         PSCustomObject（Process, Port, Marker）
     #>
-    param([string]$Address = "127.0.0.1", [int]$Port = 0, [switch]$ClosesConnections)
+    param([string]$Address = "127.0.0.1", [int]$Port = 0, [string]$AlsoAddress = "", [switch]$ClosesConnections)
 
     if ($Port -eq 0) {
         $Port = Get-FreeTcpPort
@@ -386,7 +389,8 @@ function Start-DisposableListener {
     } else {
         "Start-Sleep -Seconds 120"
     }
-    $code = "`$marker = '$marker'; `$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $Port); `$l.Start(); $serve"
+    $second = if ($AlsoAddress) { "`$l2 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$AlsoAddress'), $Port); `$l2.Start(); " } else { "" }
+    $code = "`$marker = '$marker'; $second`$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $Port); `$l.Start(); $serve"
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-Command", $code)) {
         $startInfo.ArgumentList.Add($argument)
@@ -632,6 +636,36 @@ Invoke-TestCase "owner-rows-are-narrowed-to-the-address" {
     Assert-Equal "11,12,13,14,15" (@(Select-PortOwnerId -Rows $rows -Address "hud.example") -join ",")
     Assert-Equal "11,12,13,14,15" (@(Select-PortOwnerId -Rows $rows) -join ",")
     Assert-Equal 0 @(Select-PortOwnerId -Rows @() -Address "127.0.0.1").Count
+}
+
+Invoke-TestCase "owner-rows-of-one-process-count-once" {
+    # 全 NIC で IPv4 と IPv6 を別々に待ち受けるプロセスは 2 行を持つ。どちらも指定のアドレスの候補になる。
+    $rows = @(
+        [pscustomobject]@{ LocalAddress = "0.0.0.0"; RemotePort = 0; State = "Listen"; OwningProcess = 11 },
+        [pscustomobject]@{ LocalAddress = "::"; RemotePort = 0; State = "Listen"; OwningProcess = 11 }
+    )
+    Assert-Equal "11" (@(Select-PortOwnerId -Rows $rows -Address "127.0.0.1") -join ",")
+}
+
+Invoke-TestCase "a-process-with-two-rows-is-stopped-once" {
+    # 同じ PID を 2 回止めると、2 回目の Stop-Process が失敗して、止まっているのに赤くなる。一覧の行は本物を読む。
+    # WHY: loopback で 2 行を持たせるには別のアドレスが要り、アドレスで絞るとここへ届かないので、絞らない形（V2_HUD_HOST が
+    # 名前のとき）で流す。全 NIC で待ち受けると、機械によってファイアウォールの確認が出る。
+    $child = Start-DisposableListener -AlsoAddress "127.0.0.2"
+    $twoRows = @()
+    $deadline = (Get-Date).AddSeconds(10)
+    while ($twoRows.Count -lt 2 -and (Get-Date) -lt $deadline) {
+        $twoRows = @(Get-NetTCPConnection -LocalPort $child.Port -ErrorAction SilentlyContinue | Where-Object { $_.RemotePort -eq 0 })
+    }
+    Assert-Equal 2 $twoRows.Count "前提: 一覧に 2 行が見える"
+    $failures = New-FailureList
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $outcome = Stop-ListeningService -Label "V2 HUD" -Port $child.Port -Failures $failures -ConnectTimeoutMs 300 `
+        -FindOwner { Select-PortOwnerId -Rows $twoRows -Address "hud.example" } -IsSuiteOwner { $true } `
+        -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId); Stop-Process -Id $ProcessId -Force -ErrorAction Stop }
+    Assert-Equal "stopped" $outcome ($failures | Out-String)
+    Assert-Equal "$($child.Process.Id)" ($stoppedIds -join ",")
+    Assert-Equal 0 $failures.Count
 }
 
 # ─── サービスのプロセスの見分け方 ─────────────────────────────
@@ -1121,6 +1155,17 @@ Invoke-TestCase "only-the-owner-on-the-address-is-stopped" {
     Assert-False $bystander.Process.HasExited "別のアドレスのプログラムは動いたまま"
     Assert-True (Test-TcpPort -Address "127.0.0.1" -Port $port -TimeoutMs 300)
     Assert-NotMatch $run.Text "PID=$($bystander.Process.Id)"
+}
+
+Invoke-TestCase "a-process-with-two-rows-on-the-port-is-named-once" {
+    # 別のアドレスの行は持ち主の候補に入らない。止めるのも表示も 1 回で、緑で終わる。
+    $child = Start-DisposableListener -AlsoAddress "127.0.0.2"
+    $fixture = New-StopFixture -Ports @{ V2 = $child.Port } -Services @($child)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
+    Assert-Match $run.Text "V2 HUD \(port $($child.Port), pwsh PID=$($child.Process.Id)\): 停止"
+    Assert-Match $run.Text '停止完了'
 }
 
 Invoke-TestCase "v2-of-both-modes-is-stopped" {
