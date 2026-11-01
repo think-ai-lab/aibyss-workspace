@@ -1,0 +1,454 @@
+# start-services.ps1 を丸ごと別のプロセスで流すテスト。
+# 窓を開かないよう、起動が必要になる組み合わせは -DryRun で流す。実サービスへは接続しない
+# （ポートは overrides で差し替え、LAN 側のアドレスは 127.0.0.2、docker と netsh は偽物）。
+param([string]$ResultPath = "")
+
+. (Join-Path $PSScriptRoot "_harness.ps1")
+
+$script:StartScript = Join-Path $script:ScriptsDir "start-services.ps1"
+$script:PinnedImage = "voicevox/voicevox_engine:cpu-0.26.0"
+
+function New-StartFixture {
+    <#
+    .SYNOPSIS
+        偽のリポジトリの配置とポートの差し替えを作る。
+
+    .PARAMETER V2EnvLines
+        V2 の .env に書く行。
+
+    .PARAMETER OmitC2DevEnv
+        C2 の .env.dev を置かない。
+
+    .OUTPUTS
+        PSCustomObject（Dir, RepoRoot, Ports, OverridesPath）
+    #>
+    param(
+        [string[]]$V2EnvLines = @(),
+        [switch]$OmitC2DevEnv
+    )
+
+    $sandbox = New-TestSandbox
+    $repoRoot = Join-Path $sandbox "repos"
+    foreach ($repo in @("aibyss-coral-chronicle", "aibyss-nautilus-v2", "aibyss-lab-lounge")) {
+        $scripts = Join-Path (Join-Path $repoRoot $repo) "scripts"
+        New-Item -ItemType Directory -Force -Path $scripts | Out-Null
+        # 中身は使わない（窓を開く手順まで進んだら、それ自体がテストの失敗になる）。
+        foreach ($name in @("run_dev.ps1", "run_prod.ps1", "run_irodori_sidecar.ps1")) {
+            Set-Content -LiteralPath (Join-Path $scripts $name) -Value "exit 99" -Encoding UTF8
+        }
+        foreach ($name in @(".env", ".env.dev")) {
+            Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot $repo) $name) -Value "# fixture" -Encoding UTF8
+        }
+    }
+    if ($OmitC2DevEnv) {
+        Remove-Item -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-coral-chronicle") ".env.dev")
+    }
+    if ($V2EnvLines.Count -gt 0) {
+        Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env") -Value $V2EnvLines -Encoding UTF8
+    }
+
+    $ports = @{
+        Redis    = Get-FreeTcpPort
+        Voicevox = Get-FreeTcpPort
+        C2Dev    = Get-FreeTcpPort
+        C2Prod   = Get-FreeTcpPort
+        V2       = Get-FreeTcpPort
+        Irodori  = Get-FreeTcpPort
+    }
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{
+        repo_root          = $repoRoot
+        ports              = $ports
+        wait_sec           = @{ Voicevox = 1; Irodori = 1; C2 = 1; V2 = 1 }
+        lan_addresses      = @("127.0.0.2")
+        connect_timeout_ms = 500
+        lan_timeout_ms     = 400
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+
+    return [pscustomobject]@{ Dir = $sandbox; RepoRoot = $repoRoot; Ports = $ports; OverridesPath = $overridesPath }
+}
+
+function Get-HealthyDockerRule {
+    <#
+    .SYNOPSIS
+        全部が正常なときの docker の振る舞いを返す。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER Override
+        先頭に足す振る舞い（先に一致したものが使われる）。
+
+    .OUTPUTS
+        hashtable の配列
+    #>
+    param($Fixture, [hashtable[]]$Override = @())
+
+    $psText = "aibyss-workspace-redis-1`t127.0.0.1:$($Fixture.Ports.Redis)->6379/tcp`naibyss-voicevox`t127.0.0.1:$($Fixture.Ports.Voicevox)->50021/tcp`n"
+    return @($Override) + @(
+        @{ match = "^info"; stdout = "29.0.0" },
+        @{ match = "^compose up"; exit = 0 },
+        @{ match = "^ps -a"; stdout = "$script:PinnedImage`n" },
+        @{ match = "^ps --format"; stdout = $psText }
+    )
+}
+
+function Start-HealthyServices {
+    <#
+    .SYNOPSIS
+        全部が正常な状態を偽のサーバで作る。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER C2Port
+        C2 のポート（既定は dev）。
+
+    .PARAMETER SkipC2
+        C2 を立てない。
+
+    .PARAMETER SkipV2
+        V2 を立てない。
+
+    .PARAMETER SkipVoicevox
+        VOICEVOX を立てない。
+    #>
+    param($Fixture, [int]$C2Port = 0, [switch]$SkipC2, [switch]$SkipV2, [switch]$SkipVoicevox)
+
+    [void](Start-FakeTcpListener -Port $Fixture.Ports.Redis)
+    if (-not $SkipVoicevox) {
+        [void](Start-FakeHttpServer -Port $Fixture.Ports.Voicevox -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } })
+    }
+    if (-not $SkipC2) {
+        $port = if ($C2Port) { $C2Port } else { $Fixture.Ports.C2Dev }
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.0}' } })
+    }
+    if (-not $SkipV2) {
+        [void](Start-FakeHttpServer -Port $Fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    }
+}
+
+function Invoke-StartServices {
+    <#
+    .SYNOPSIS
+        偽のコマンドを優先して start-services.ps1 を流す。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER DockerRules
+        docker の振る舞い。
+
+    .PARAMETER NetshText
+        netsh の出力。
+
+    .PARAMETER Arguments
+        追加の引数。
+
+    .OUTPUTS
+        PSCustomObject（ExitCode, Text, Scenario）
+    #>
+    param($Fixture, [hashtable[]]$DockerRules, [string]$NetshText = "", [string[]]$Arguments = @())
+
+    $scenario = New-FakeToolScenario -Directory $Fixture.Dir -Rules @{
+        docker = $DockerRules
+        netsh  = @(@{ match = "excludedportrange"; stdout = $NetshText })
+    }
+    $environment = Get-FakeToolEnvironment -Scenario $scenario
+    $result = Invoke-ChildScript -ScriptPath $script:StartScript -Environment $environment `
+        -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Scenario = $scenario }
+}
+
+function Assert-NoDockerChange {
+    <#
+    .SYNOPSIS
+        docker の状態を変える呼び出しがなかったことを確かめる。
+
+    .PARAMETER Run
+        Invoke-StartServices の結果。
+    #>
+    param($Run)
+    $changing = @(Read-FakeToolCalls -Scenario $Run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^(compose up|run|start|stop|rm|restart|kill|pull)' })
+    Assert-Equal 0 $changing.Count "docker の状態を変えた: $(@($changing | ForEach-Object { $_.joined }) -join ' / ')"
+}
+
+Invoke-TestCase "dry-run-all-healthy-exits-0" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[dry-run\] docker compose up -d --wait --wait-timeout 60 redis'
+    Assert-Match $run.Text '問題なし'
+    Assert-NotMatch $run.Text '\[FAIL\]'
+    Assert-NotMatch $run.Text '起動完了' "dry-run は何も起動していない"
+    Assert-NoDockerChange -Run $run
+}
+
+Invoke-TestCase "dry-run-nothing-running-says-what-it-would-do" {
+    $fixture = New-StartFixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture -Override @(@{ match = "^ps -a"; stdout = "" })) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[dry-run\] docker run -d --name aibyss-voicevox'
+    Assert-Match $run.Text '\[dry-run\] C2 の窓を開き'
+    Assert-Match $run.Text '\[dry-run\] V2 の窓を開き'
+    Assert-NoDockerChange -Run $run
+}
+
+Invoke-TestCase "dry-run-irodori-is-opt-in" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $without = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-NotMatch $without.Text '\[dry-run\] irodori-TTS の窓'
+    $with = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun", "-Irodori")
+    Assert-Equal 0 $with.ExitCode $with.Text
+    Assert-Match $with.Text '\[dry-run\] irodori-TTS の窓'
+}
+
+Invoke-TestCase "docker-down-exits-1-and-lists-docker-and-redis" {
+    $fixture = New-StartFixture
+    $rules = @(@{ match = "^info"; exit = 1; stderr = "Cannot connect to the Docker daemon" })
+    foreach ($arguments in @(@("-DryRun"), @())) {
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules -Arguments $arguments
+        Assert-Equal 1 $run.ExitCode $run.Text
+        Assert-Match $run.Text '\[FAIL\] Docker'
+        Assert-Match $run.Text '\[FAIL\] Redis'
+        Assert-NotMatch $run.Text '起動完了'
+        Assert-NotMatch $run.Text '\[1/4\]' "Docker が使えないなら先へ進まない"
+    }
+    Assert-Match $run.Text '起動できていません'
+}
+
+Invoke-TestCase "dry-run-failure-does-not-claim-a-start-was-attempted" {
+    $fixture = New-StartFixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules @(@{ match = "^info"; exit = 1 }) -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '判定: 問題があります'
+    Assert-NotMatch $run.Text '起動できていません'
+}
+
+Invoke-TestCase "compose-failure-exits-1-before-any-window" {
+    $fixture = New-StartFixture
+    $rules = Get-HealthyDockerRule -Fixture $fixture -Override @(@{ match = "^compose up"; exit = 1; stderr = "container unhealthy" })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] Redis'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-NotMatch $run.Text '\[2/4\]' "VOICEVOX へ進まない"
+    Assert-NotMatch $run.Text '\[3/4\]' "C2 の窓へ進まない"
+    Assert-NotMatch $run.Text '\[4/4\]' "V2 の窓へ進まない"
+
+    $compose = @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^compose' })
+    Assert-Equal 1 $compose.Count
+    Assert-Equal "compose up -d --wait --wait-timeout 60 redis" $compose[0].joined
+}
+
+Invoke-TestCase "compose-failure-attaches-the-excluded-range" {
+    $fixture = New-StartFixture
+    $port = $fixture.Ports.Redis
+    $rules = Get-HealthyDockerRule -Fixture $fixture -Override @(@{ match = "^compose up"; exit = 1 })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules -NetshText "      $($port - 1)       $($port + 1)`n"
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text "excludedportrange: $($port - 1)\s+$($port + 1)"
+}
+
+Invoke-TestCase "all-healthy-exits-0-without-opening-windows" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '起動完了'
+    Assert-Match $run.Text 'l2-start-dev\.bat'
+    Assert-Match $run.Text 'l2-start-prod\.bat'
+    Assert-Match $run.Text '/health が 200 のためスキップ'
+    Assert-NotMatch $run.Text '\[FAIL\]'
+    # Redis は port が開いていても毎回 compose up を流す。
+    $compose = @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^compose up' })
+    Assert-Equal 1 $compose.Count
+}
+
+Invoke-TestCase "c2-503-is-listed-and-does-not-open-a-window" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipC2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stopped","last_read_age_sec":null}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2:'
+    Assert-Match $run.Text 'consumer_stopped'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-NotMatch $run.Text '\[FAIL\] V2' "V2 は正常なので積まない"
+}
+
+Invoke-TestCase "v2-503-and-c2-503-are-both-listed" {
+    # 全失敗を集計する。最初の失敗で止まらない。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipC2 -SkipV2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stale","last_read_age_sec":20.5}' } })
+    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] C2:'
+    Assert-Match $run.Text '\[FAIL\] V2:'
+    Assert-Match $run.Text '\(2 件\)'
+}
+
+Invoke-TestCase "listening-without-health-endpoint-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipC2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{})
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] C2:'
+    Assert-Match $run.Text 'HTTP 404'
+}
+
+Invoke-TestCase "missing-env-file-lists-c2-without-opening-a-window" {
+    $fixture = New-StartFixture -OmitC2DevEnv
+    Start-HealthyServices -Fixture $fixture -SkipC2
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2:'
+    Assert-Match $run.Text '\.env\.dev'
+}
+
+Invoke-TestCase "prod-mode-looks-at-the-prod-c2" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "\[3/4\] C2 \(prod, port $($fixture.Ports.C2Prod)\)"
+}
+
+Invoke-TestCase "voicevox-version-mismatch-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipVoicevox
+    [void](Start-FakeHttpServer -Port $fixture.Ports.Voicevox -Routes @{ "/version" = @{ Status = 200; Body = '"0.20.0"' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] VOICEVOX'
+    Assert-Match $run.Text '0\.20\.0'
+}
+
+Invoke-TestCase "voicevox-start-failure-attaches-the-excluded-range" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipVoicevox
+    $port = $fixture.Ports.Voicevox
+    $rules = Get-HealthyDockerRule -Fixture $fixture -Override @(
+        @{ match = "^ps -a"; stdout = "" },
+        @{ match = "^run"; exit = 125; stderr = "bind: An attempt was made to access a socket" }
+    )
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules -NetshText "      $port       $port     *`n"
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] VOICEVOX'
+    Assert-Match $run.Text "excludedportrange: $port\s+$port"
+    Assert-NotMatch $run.Text '起動完了'
+}
+
+Invoke-TestCase "no-voicevox-skips-it-but-still-guards-the-port" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipVoicevox
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun", "-NoVoicevox")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^ps -a' }).Count
+
+    [void](Start-FakeTcpListener -Port $fixture.Ports.Voicevox -Address "127.0.0.2")
+    $exposed = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun", "-NoVoicevox")
+    Assert-Equal 1 $exposed.ExitCode $exposed.Text
+    Assert-Match $exposed.Text '\[FAIL\] VOICEVOX'
+}
+
+Invoke-TestCase "redis-reachable-from-lan-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    [void](Start-FakeTcpListener -Port $fixture.Ports.Redis -Address "127.0.0.2")
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] Redis'
+    Assert-Match $run.Text '127\.0\.0\.2'
+    Assert-NotMatch $run.Text '起動完了'
+}
+
+Invoke-TestCase "both-c2-ports-are-guarded" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    # dev で流しても、prod の port が LAN へ出ていれば失敗にする。
+    [void](Start-FakeTcpListener -Port $fixture.Ports.C2Prod -Address "127.0.0.2")
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] C2 \(prod\)'
+}
+
+Invoke-TestCase "docker-publish-on-all-interfaces-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $rules = Get-HealthyDockerRule -Fixture $fixture -Override @(@{ match = "^ps --format"; stdout = "aibyss-workspace-redis-1`t0.0.0.0:$($fixture.Ports.Redis)->6379/tcp`n" })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode
+    Assert-Match $run.Text '\[FAIL\] Redis'
+    Assert-Match $run.Text '0\.0\.0\.0'
+}
+
+Invoke-TestCase "v2-on-lan-fails-only-when-host-is-unspecified" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    # HTTP.sys は同じポートを生の TCP と共有できないので、LAN 側の口も偽の HTTP サーバで作る。
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.V2 -Routes @{})
+
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2'
+
+    Set-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_HOST=0.0.0.0" -Encoding UTF8
+    $allowed = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $allowed.ExitCode $allowed.Text
+    Assert-Match $allowed.Text 'V2_HUD_HOST'
+    Assert-NotMatch $allowed.Text '0\.0\.0\.0' "指定の値そのものは表示しない"
+}
+
+Invoke-TestCase "v2-lan-clients-zero-is-a-yellow-note-not-a-failure" {
+    $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=0.0.0.0")
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'LAN からの接続がまだありません'
+}
+
+Invoke-TestCase "v2-on-a-specific-nic-is-probed-there" {
+    $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=127.0.0.2")
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":1,"loopback":0,"lan":1}}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-NotMatch $run.Text 'LAN からの接続がまだありません'
+}
+
+Invoke-TestCase "missing-pwsh-exits-1-without-falling-back" {
+    # pwsh は起動時に自分の場所を PATH へ足すので、PATH を削っても再現できない。探す名前を差し替える。
+    $fixture = New-StartFixture
+    $overrides = Get-Content -LiteralPath $fixture.OverridesPath -Raw | ConvertFrom-Json -AsHashtable
+    $overrides["pwsh_command"] = "aibyss-no-such-pwsh"
+    $overrides | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $fixture.OverridesPath -Encoding UTF8
+
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] pwsh'
+    Assert-Match $run.Text '5\.1'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "先へ進まない"
+}
+
+Invoke-TestCase "windows-powershell-does-not-run-the-script" {
+    # 5.1 で流しても、途中まで動いて実サービスへ触ることはない。
+    $windowsPowerShell = Get-Command "powershell.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($windowsPowerShell) {
+        $fixture = New-StartFixture
+        $scenario = New-FakeToolScenario -Directory $fixture.Dir -Rules @{ docker = (Get-HealthyDockerRule -Fixture $fixture) }
+        $result = Invoke-NativeCapture -FilePath $windowsPowerShell.Source -ArgumentList @(
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $script:StartScript, "-DryRun", "-OverridesPath", $fixture.OverridesPath
+        ) -Environment (Get-FakeToolEnvironment -Scenario $scenario)
+        Assert-True ($result.ExitCode -ne 0) "exit $($result.ExitCode)"
+        Assert-Equal 0 @(Read-FakeToolCalls -Scenario $scenario).Count "docker へ進まない"
+    }
+}
+
+Complete-TestFile -ResultPath $ResultPath

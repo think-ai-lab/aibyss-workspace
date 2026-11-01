@@ -1,0 +1,177 @@
+# TCP 接続の判定と、除外レンジ・.env の読み取りのテスト。
+param([string]$ResultPath = "")
+
+. (Join-Path $PSScriptRoot "_harness.ps1")
+foreach ($lib in @("net", "ports", "config", "failures")) {
+    . (Join-Path $script:ScriptsDir "lib/$lib.ps1")
+}
+
+Invoke-TestCase "tcp-open-port-connects" {
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port)
+    Assert-True (Test-TcpPort -Port $port -TimeoutMs 500)
+}
+
+Invoke-TestCase "tcp-closed-port-is-false-within-timeout" {
+    $port = Get-FreeTcpPort
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    Assert-False (Test-TcpPort -Port $port -TimeoutMs 200)
+    Assert-True ($watch.ElapsedMilliseconds -lt 1500) "上限を超えて待っている: $($watch.ElapsedMilliseconds) ms"
+}
+
+Invoke-TestCase "tcp-listener-on-other-address-is-not-reachable" {
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.2")
+    Assert-False (Test-TcpPort -Address "127.0.0.1" -Port $port -TimeoutMs 200)
+    Assert-True (Test-TcpPort -Address "127.0.0.2" -Port $port -TimeoutMs 500)
+}
+
+Invoke-TestCase "lan-target-finds-only-the-exposed-pair" {
+    $exposed = Get-FreeTcpPort
+    $local = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $exposed -Address "127.0.0.2")
+    [void](Start-FakeTcpListener -Port $local -Address "127.0.0.1")
+    $found = @(Get-ReachableLanTarget -Ports @($exposed, $local) -Addresses @("127.0.0.2") -TimeoutMs 300)
+    Assert-Equal 1 $found.Count
+    Assert-Equal $exposed $found[0].Port
+    Assert-Equal "127.0.0.2" $found[0].Address
+}
+
+Invoke-TestCase "lan-target-with-nothing-to-try-is-empty" {
+    Assert-Equal 0 @(Get-ReachableLanTarget -Ports @(1) -Addresses @() -TimeoutMs 50).Count
+    Assert-Equal 0 @(Get-ReachableLanTarget -Ports @() -Addresses @("127.0.0.2") -TimeoutMs 50).Count
+}
+
+Invoke-TestCase "lan-target-waits-once-for-many-closed-ports" {
+    $ports = 1..6 | ForEach-Object { Get-FreeTcpPort }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    Assert-Equal 0 @(Get-ReachableLanTarget -Ports $ports -Addresses @("127.0.0.2", "127.0.0.3") -TimeoutMs 200).Count
+    Assert-True ($watch.ElapsedMilliseconds -lt 1500) "順番に待っている: $($watch.ElapsedMilliseconds) ms"
+}
+
+Invoke-TestCase "local-lan-addresses-exclude-loopback" {
+    foreach ($address in @(Get-LocalLanAddress)) {
+        Assert-NotMatch $address '^127\.' "loopback を含めない"
+        Assert-NotMatch $address '^169\.254\.' "自動構成のアドレスを含めない"
+    }
+}
+
+$netshSample = @"
+
+プロトコル tcp ポート除外範囲
+
+開始ポート    終了ポート
+----------    --------
+      5985        5985
+     47001       47001
+     49152       49251
+     50000       50059     *
+
+* - 管理されているポートの除外。
+
+"@
+
+Invoke-TestCase "excluded-range-finds-the-line-inside-a-range" {
+    Assert-Equal "50000       50059     *" (Find-ExcludedPortRangeLine -Text $netshSample -Port 50021)
+    Assert-Equal "49152       49251" (Find-ExcludedPortRangeLine -Text $netshSample -Port 49152)
+    Assert-Equal "5985        5985" (Find-ExcludedPortRangeLine -Text $netshSample -Port 5985)
+}
+
+Invoke-TestCase "excluded-range-outside-is-null" {
+    Assert-Equal $null (Find-ExcludedPortRangeLine -Text $netshSample -Port 15021)
+    Assert-Equal $null (Find-ExcludedPortRangeLine -Text "" -Port 15021)
+}
+
+Invoke-TestCase "dotenv-reads-only-the-named-key-in-each-form" {
+    $sandbox = New-TestSandbox
+    $path = Join-Path $sandbox ".env"
+    @(
+        "# V2_HUD_HOST=ignored-comment",
+        "PLAIN=value",
+        "SPACED = spaced value",
+        "COMMENTED=value # comment",
+        'LITERAL=value#literal',
+        'DOUBLE="quoted # kept" # comment',
+        "SINGLE='single'",
+        "export EXPORTED=exported",
+        "EMPTY=",
+        "TWICE=first",
+        "TWICE=second"
+    ) | Set-Content -LiteralPath $path -Encoding UTF8
+
+    Assert-Equal "value" (Get-DotEnvValue -Path $path -Name "PLAIN")
+    Assert-Equal "spaced value" (Get-DotEnvValue -Path $path -Name "SPACED")
+    Assert-Equal "value" (Get-DotEnvValue -Path $path -Name "COMMENTED")
+    Assert-Equal "value#literal" (Get-DotEnvValue -Path $path -Name "LITERAL")
+    Assert-Equal "quoted # kept" (Get-DotEnvValue -Path $path -Name "DOUBLE")
+    Assert-Equal "single" (Get-DotEnvValue -Path $path -Name "SINGLE")
+    Assert-Equal "exported" (Get-DotEnvValue -Path $path -Name "EXPORTED")
+    Assert-Equal "" (Get-DotEnvValue -Path $path -Name "EMPTY")
+    Assert-Equal "second" (Get-DotEnvValue -Path $path -Name "TWICE")
+    Assert-Equal $null (Get-DotEnvValue -Path $path -Name "V2_HUD_HOST")
+    Assert-Equal $null (Get-DotEnvValue -Path (Join-Path $sandbox "missing") -Name "PLAIN")
+}
+
+Invoke-TestCase "v2-hud-host-follows-the-run-script-order" {
+    $sandbox = New-TestSandbox
+    $saved = $env:V2_HUD_HOST
+    try {
+        $env:V2_HUD_HOST = $null
+        Assert-Equal "" (Get-V2HudHost -V2Dir $sandbox -Mode "dev")
+
+        $env:V2_HUD_HOST = "192.0.2.1"
+        Assert-Equal "192.0.2.1" (Get-V2HudHost -V2Dir $sandbox -Mode "dev") "ファイルになければ環境変数"
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env") -Value "V2_HUD_HOST=0.0.0.0" -Encoding UTF8
+        Assert-Equal "0.0.0.0" (Get-V2HudHost -V2Dir $sandbox -Mode "dev") ".env が環境変数に勝つ"
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env.dev") -Value "V2_HUD_HOST=192.0.2.2" -Encoding UTF8
+        Assert-Equal "192.0.2.2" (Get-V2HudHost -V2Dir $sandbox -Mode "dev") ".env.dev が最後に勝つ"
+        Assert-Equal "0.0.0.0" (Get-V2HudHost -V2Dir $sandbox -Mode "prod") "prod は .env.dev を読まない"
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env.dev") -Value "V2_HUD_HOST=" -Encoding UTF8
+        Assert-Equal "" (Get-V2HudHost -V2Dir $sandbox -Mode "dev") "空は未指定と同じ"
+    } finally {
+        $env:V2_HUD_HOST = $saved
+    }
+}
+
+Invoke-TestCase "v2-probe-address-uses-loopback-unless-a-specific-nic" {
+    Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "")
+    Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "0.0.0.0")
+    Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "localhost")
+    Assert-Equal "192.0.2.1" (Get-V2ProbeAddress -HudHost "192.0.2.1")
+}
+
+Invoke-TestCase "config-defaults-match-the-suite" {
+    $config = Get-SuiteConfig -ScriptsDir $script:ScriptsDir
+    Assert-Equal 6379 $config.Ports.Redis
+    Assert-Equal 15021 $config.Ports.Voicevox
+    Assert-Equal 8100 $config.Ports.C2Prod
+    Assert-Equal 8101 $config.Ports.C2Dev
+    Assert-Equal 3200 $config.Ports.V2
+    Assert-Equal 18080 $config.Ports.Irodori
+    Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" $config.VoicevoxImage
+    Assert-Equal "0.26.0" $config.VoicevoxVersion
+}
+
+Invoke-TestCase "config-rejects-an-unknown-override-key" {
+    # 綴りを誤ったまま実ポートへ繋ぐ事故を防ぐ。
+    $sandbox = New-TestSandbox
+    $path = Join-Path $sandbox "bad-port.json"
+    '{"ports":{"Reddis":1}}' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $path }
+    '{"port":{"Redis":1}}' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $path }
+}
+
+Invoke-TestCase "failure-list-starts-empty-and-collects" {
+    $list = New-FailureList
+    Assert-Equal 0 $list.Count "空の一覧が null に化けない"
+    Add-Failure -List $list -Name "Redis" -Reason "boom" -Detail @("line")
+    Assert-Equal 1 $list.Count
+    Assert-Equal "Redis" $list[0].Name
+    Assert-Equal "line" $list[0].Detail[0]
+}
+
+Complete-TestFile -ResultPath $ResultPath

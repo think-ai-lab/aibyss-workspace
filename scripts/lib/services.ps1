@@ -1,0 +1,281 @@
+# ──────────────────────────────────────────────────────────────
+# サービスを起動して確かめる手順の部品
+# ──────────────────────────────────────────────────────────────
+# start-services.ps1 の判定の本体。窓を開く処理は引数で受け取るので、テストでは窓を開かずに流せる。
+
+function Write-DryRunLine {
+    <#
+    .SYNOPSIS
+        -DryRun のとき、実際には行わない処理を表示する。
+
+    .PARAMETER Message
+        行うはずの処理。
+    #>
+    param([Parameter(Mandatory)][string]$Message)
+    Write-Host "  [dry-run] $Message" -ForegroundColor Magenta
+}
+
+function Invoke-HttpServiceStep {
+    <#
+    .SYNOPSIS
+        /health を持つサービス 1 つについて、スキップ・起動・失敗を判定する。
+
+    .DESCRIPTION
+        スキップしてよいのは /health が 200 で status が ok のときだけ。
+        WHY: C2 は consumer が死んでも listen を続ける。ポートが開いているだけで「動いている」と
+        扱うと、歴史書が記録していないのに起動完了と表示してしまう。
+
+        listen 中で ok でないものは起動しない（ポートが塞がっていて、新しい窓では bind に失敗する）。
+
+    .PARAMETER Name
+        サービス名（失敗の一覧に出る）。
+
+    .PARAMETER Port
+        サービスのポート。
+
+    .PARAMETER Address
+        接続先のアドレス。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER StartAction
+        サービスを起動する処理（窓を開く）。
+
+    .PARAMETER RequiredPaths
+        起動に要るファイル。なければ窓を開かず失敗にする（run スクリプトは窓の中で落ちるだけで、
+        ここからは上限まで待ってからでないと分からないため）。
+
+    .PARAMETER WaitSec
+        起動後に /health が ok になるまで待つ上限。
+
+    .PARAMETER ConnectTimeoutMs
+        ポートの確認で待つ上限。
+
+    .PARAMETER DryRun
+        窓を開かず、判定だけを出す。
+
+    .OUTPUTS
+        PSCustomObject（Outcome, Health）。Outcome は running / started / would-start / failed。
+        Health は最後に読んだ /health（読んでいなければ $null）
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$Port,
+        [string]$Address = "127.0.0.1",
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)][scriptblock]$StartAction,
+        [string[]]$RequiredPaths = @(),
+        [int]$WaitSec = 60,
+        [int]$ConnectTimeoutMs = 1000,
+        [switch]$DryRun
+    )
+
+    $baseUrl = "http://${Address}:$Port"
+
+    if (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs) {
+        $health = Get-ServiceHealth -BaseUrl $baseUrl
+        if ($health.State -eq "ok") {
+            Write-Host "  /health が 200 のためスキップ (port $Port)" -ForegroundColor Gray
+            return [pscustomobject]@{ Outcome = "running"; Health = $health }
+        }
+        if ($health.State -eq "disabled") {
+            # 200 でも、バスを読んでいないなら Suite としては動いていない。起動完了と言わない。
+            Add-Failure -List $Failures -Name $Name -Reason "/health が disabled です。REDIS_URL が空で、イベントを受け取っていません"
+            return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+        }
+        Add-Failure -List $Failures -Name $Name -Reason "port $Port は listen 中ですが /health が 200 ではありません ($(Format-HealthDetail -Health $health))" -Detail @("動いているプロセスを止めてから流し直してください (aibyss stop)")
+        return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+    }
+
+    $missing = @($RequiredPaths | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($missing.Count -gt 0) {
+        Add-Failure -List $Failures -Name $Name -Reason "起動に要るファイルがありません: $($missing -join ', ')"
+        return [pscustomobject]@{ Outcome = "failed"; Health = $null }
+    }
+
+    if ($DryRun) {
+        Write-DryRunLine "$Name の窓を開き、/health が 200 になるまで最大 $WaitSec 秒待ちます (port $Port)"
+        $note = @(Get-ExcludedPortNote -Port $Port)
+        if ($note.Count -gt 0) {
+            Add-Failure -List $Failures -Name $Name -Reason "起動しても bind できません" -Detail $note
+            return [pscustomobject]@{ Outcome = "failed"; Health = $null }
+        }
+        return [pscustomobject]@{ Outcome = "would-start"; Health = $null }
+    }
+
+    try {
+        $null = & $StartAction
+    } catch {
+        Add-Failure -List $Failures -Name $Name -Reason "起動の処理が失敗しました: $($_.Exception.Message)"
+        return [pscustomobject]@{ Outcome = "failed"; Health = $null }
+    }
+
+    $health = Wait-ServiceHealth -BaseUrl $baseUrl -TimeoutSec $WaitSec
+    if ($health.State -eq "ok") {
+        Write-Host "  $Name 起動確認 (port $Port, /health 200)" -ForegroundColor Green
+        return [pscustomobject]@{ Outcome = "started"; Health = $health }
+    }
+    Add-Failure -List $Failures -Name $Name -Reason "$WaitSec 秒待っても /health が 200 になりません ($(Format-HealthDetail -Health $health))" -Detail @(Get-ExcludedPortNote -Port $Port)
+    return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+}
+
+function Invoke-VoicevoxStep {
+    <#
+    .SYNOPSIS
+        VOICEVOX について、固定版の確認・起動・失敗を判定する。
+
+    .DESCRIPTION
+        版の確認をポートのスキップより前に置く。
+        WHY: ポートが開いているだけでスキップすると、古い版のコンテナや別のプログラムが
+        動いていても気づけない。調整済みの声が無言で変わるので、版が違えば失敗にする。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER DryRun
+        docker の状態を変えず、判定だけを出す。
+
+    .OUTPUTS
+        running / started / would-start / failed のいずれか
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [switch]$DryRun
+    )
+
+    $port = $Config.Ports.Voicevox
+    $baseUrl = "http://127.0.0.1:$port"
+    $container = $Config.VoicevoxContainer
+    $image = Get-DockerContainerImage -Name $container
+    $recreateHint = "docker rm -f $container で消してから流し直してください"
+
+    # WHY: 古いイメージのコンテナを docker start すると、古い版が黙って動き出す。起動より前に止める。
+    if ($image -and $image -ne $Config.VoicevoxImage) {
+        Add-Failure -List $Failures -Name "VOICEVOX" -Reason "コンテナ $container のイメージが固定版と違います ($image / 期待: $($Config.VoicevoxImage))" -Detail @($recreateHint)
+        return "failed"
+    }
+
+    $outcome = "running"
+    if (Test-TcpPort -Port $port -TimeoutMs $Config.ConnectTimeoutMs) {
+        # listen 中で /version に答えないのは、起動の途中か、別のプログラムがポートを使っているとき。
+        # -DryRun は判定だけなので待たない。
+        $version = if ($DryRun) {
+            Get-VoicevoxVersion -BaseUrl $baseUrl
+        } else {
+            Wait-VoicevoxVersion -BaseUrl $baseUrl -TimeoutSec $Config.WaitSec.Voicevox
+        }
+        if (-not $version) {
+            Add-Failure -List $Failures -Name "VOICEVOX" -Reason "port $port は listen 中ですが /version に答えません"
+            return "failed"
+        }
+    } else {
+        # WHY: ホスト側を 15021 にするのは、既定の 50021 が Windows の除外レンジに入り bind できないため。
+        #      コンテナ内は 50021 のまま。認証なしなので loopback だけで待ち受ける。
+        $arguments = if ($image) {
+            @("start", $container)
+        } else {
+            @("run", "-d", "--name", $container, "-p", "127.0.0.1:${port}:50021", $Config.VoicevoxImage)
+        }
+
+        if ($DryRun) {
+            Write-DryRunLine "docker $($arguments -join ' ') を実行し、/version を最大 $($Config.WaitSec.Voicevox) 秒待ちます"
+            $note = @(Get-ExcludedPortNote -Port $port)
+            if ($note.Count -gt 0) {
+                Add-Failure -List $Failures -Name "VOICEVOX" -Reason "起動しても bind できません" -Detail $note
+                return "failed"
+            }
+            return "would-start"
+        }
+
+        $exitCode = Invoke-DockerStreaming -ArgumentList $arguments
+        if ($exitCode -ne 0) {
+            Add-Failure -List $Failures -Name "VOICEVOX" -Reason "docker $($arguments[0]) が失敗しました (exit $exitCode)" -Detail @(Get-ExcludedPortNote -Port $port)
+            return "failed"
+        }
+        $version = Wait-VoicevoxVersion -BaseUrl $baseUrl -TimeoutSec $Config.WaitSec.Voicevox
+        if (-not $version) {
+            Add-Failure -List $Failures -Name "VOICEVOX" -Reason "$($Config.WaitSec.Voicevox) 秒待っても /version に答えません" -Detail @(Get-ExcludedPortNote -Port $port)
+            return "failed"
+        }
+        $outcome = "started"
+    }
+
+    if ($version -ne $Config.VoicevoxVersion) {
+        Add-Failure -List $Failures -Name "VOICEVOX" -Reason "動いている版が固定版と違います ($version / 期待: $($Config.VoicevoxVersion))" -Detail @($recreateHint)
+        return "failed"
+    }
+    Write-Host "  VOICEVOX $version を確認 (port $port)" -ForegroundColor Green
+    return $outcome
+}
+
+function Invoke-ExposureCheck {
+    <#
+    .SYNOPSIS
+        認証のないサービスが loopback だけで待ち受けているかを確かめ、結果を失敗の一覧へ積む。
+
+    .DESCRIPTION
+        確かめること:
+          1. 動いているはずのものは 127.0.0.1 へ繋がる
+          2. LAN 側のアドレスへは繋がらない（接続を試す。設定ファイルの値は信じない）
+          3. Docker の分は docker ps の Ports にも loopback 以外の公開がない
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER GuardedPorts
+        loopback に絞るポートと名前（@{ 6379 = "Redis" } の形）。
+
+    .PARAMETER RunningPorts
+        動いているはずのポート。
+
+    .PARAMETER DockerPorts
+        Docker で公開しているポート。
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)][hashtable]$GuardedPorts,
+        [int[]]$RunningPorts = @(),
+        [int[]]$DockerPorts = @()
+    )
+
+    $countBefore = $Failures.Count
+
+    foreach ($port in $RunningPorts) {
+        if (-not (Test-TcpPort -Port $port -TimeoutMs $Config.ConnectTimeoutMs)) {
+            Add-Failure -List $Failures -Name $GuardedPorts[$port] -Reason "127.0.0.1:$port へ接続できません"
+        }
+    }
+
+    # WHY: if の結果は要素が 1 つだと配列でなくなるので、全体を @() で包む。
+    $lanAddresses = @(if ($null -ne $Config.LanAddresses) { $Config.LanAddresses } else { Get-LocalLanAddress })
+    if ($lanAddresses.Count -eq 0) {
+        Write-Host "  LAN 側のアドレスがないので、接続での確認は省きます" -ForegroundColor Gray
+    }
+    $reachable = @(Get-ReachableLanTarget -Ports @($GuardedPorts.Keys) -Addresses $lanAddresses -TimeoutMs $Config.LanTimeoutMs)
+    foreach ($target in $reachable) {
+        Add-Failure -List $Failures -Name $GuardedPorts[$target.Port] -Reason "port $($target.Port) が LAN 側のアドレス ($($target.Address)) からも繋がります。認証がないので loopback だけで待ち受けてください"
+    }
+
+    if ($DockerPorts.Count -gt 0) {
+        $docker = Get-DockerPublishExposure -Ports $DockerPorts
+        if (-not $docker.Ok) {
+            Add-Failure -List $Failures -Name "Docker" -Reason $docker.Reason
+        }
+        foreach ($item in $docker.Exposed) {
+            Add-Failure -List $Failures -Name $GuardedPorts[$item.Port] -Reason "コンテナ $($item.Container) が port $($item.Port) を loopback 以外へ公開しています ($($item.Mapping))"
+        }
+    }
+
+    if ($Failures.Count -eq $countBefore) {
+        Write-Host "  loopback のみを確認 (port $(@($GuardedPorts.Keys | Sort-Object) -join ', '))" -ForegroundColor Green
+    }
+}

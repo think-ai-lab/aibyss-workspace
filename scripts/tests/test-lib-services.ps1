@@ -1,0 +1,305 @@
+# 起動の判定の本体のテスト。窓を開く処理は偽物で受けるので、窓は開かない。
+param([string]$ResultPath = "")
+
+. (Join-Path $PSScriptRoot "_harness.ps1")
+foreach ($lib in @("net", "health", "failures", "ports", "docker", "config", "services")) {
+    . (Join-Path $script:ScriptsDir "lib/$lib.ps1")
+}
+
+$realPath = $env:PATH
+$env:PATH = "$script:FakeToolsDir;$realPath"
+
+function Use-FakeTools {
+    <#
+    .SYNOPSIS
+        このプロセスの docker と netsh を偽物へ向ける。
+
+    .PARAMETER Docker
+        docker の振る舞い。
+
+    .PARAMETER NetshText
+        netsh の出力。
+
+    .OUTPUTS
+        New-FakeToolScenario の結果
+    #>
+    param([hashtable[]]$Docker = @(), [string]$NetshText = "")
+    $scenario = New-FakeToolScenario -Directory (New-TestSandbox) -Rules @{
+        docker = $Docker
+        netsh  = @(@{ match = "excludedportrange"; stdout = $NetshText })
+    }
+    $env:FAKE_TOOL_SCENARIO = $scenario.ScenarioPath
+    return $scenario
+}
+
+function New-TestConfig {
+    <#
+    .SYNOPSIS
+        実ポートへ繋がらない設定を作る。
+
+    .PARAMETER VoicevoxPort
+        VOICEVOX のポート。
+
+    .OUTPUTS
+        Get-SuiteConfig の結果
+    #>
+    param([int]$VoicevoxPort = 0)
+    if ($VoicevoxPort -eq 0) {
+        $VoicevoxPort = Get-FreeTcpPort
+    }
+    $path = Join-Path (New-TestSandbox) "overrides.json"
+    @{
+        ports              = @{
+            Redis = Get-FreeTcpPort; Voicevox = $VoicevoxPort; C2Dev = Get-FreeTcpPort
+            C2Prod = Get-FreeTcpPort; V2 = Get-FreeTcpPort; Irodori = Get-FreeTcpPort
+        }
+        wait_sec           = @{ Voicevox = 1; Irodori = 1; C2 = 1; V2 = 1 }
+        lan_addresses      = @("127.0.0.2")
+        connect_timeout_ms = 500
+        lan_timeout_ms     = 400
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $path -Encoding UTF8
+    return Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $path
+}
+
+# ─── Invoke-HttpServiceStep ───────────────────────────────────
+
+Invoke-TestCase "step-healthy-service-is-skipped-without-starting" {
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } }
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -StartAction { $started.Value = $true }
+    Assert-Equal "running" $step.Outcome
+    Assert-False $started.Value "窓を開かない"
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "step-503-is-a-failure-and-does-not-start" {
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stopped"}' } }
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -StartAction { $started.Value = $true }
+    Assert-Equal "failed" $step.Outcome
+    Assert-False $started.Value "ポートが塞がっているので窓を開かない"
+    Assert-Equal "C2" $failures[0].Name
+    Assert-Match $failures[0].Reason 'consumer_stopped'
+}
+
+Invoke-TestCase "step-disabled-is-a-failure" {
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"disabled"}' } }
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -StartAction { }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason 'REDIS_URL'
+}
+
+Invoke-TestCase "step-listening-without-health-is-a-failure" {
+    # /health のない古いプロセスや、別のプログラムがポートを使っているとき。
+    $server = Start-FakeHttpServer -Routes @{}
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -StartAction { }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason 'HTTP 404'
+}
+
+Invoke-TestCase "step-closed-port-starts-and-waits-until-ok" {
+    [void](Use-FakeTools)
+    $port = Get-FreeTcpPort
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $port -Failures $failures -ConnectTimeoutMs 300 -WaitSec 10 -StartAction {
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } })
+    }
+    Assert-Equal "started" $step.Outcome
+    Assert-Equal "ok" $step.Health.State
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "step-start-without-health-attaches-the-excluded-range" {
+    $port = Get-FreeTcpPort
+    [void](Use-FakeTools -NetshText "      $($port - 1)       $($port + 1)     *`n")
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -WaitSec 1 -StartAction { $started.Value = $true }
+    Assert-Equal "failed" $step.Outcome
+    Assert-True $started.Value
+    Assert-Match $failures[0].Reason '1 秒待っても'
+    Assert-Match ($failures[0].Detail -join " ") "$($port - 1)\s+$($port + 1)"
+}
+
+Invoke-TestCase "step-start-failure-outside-a-range-has-no-range-line" {
+    $port = Get-FreeTcpPort
+    [void](Use-FakeTools -NetshText "      5985        5985`n")
+    $failures = New-FailureList
+    [void](Invoke-HttpServiceStep -Name "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -WaitSec 1 -StartAction { })
+    Assert-Equal 0 @($failures[0].Detail).Count
+}
+
+Invoke-TestCase "step-start-action-error-is-a-failure" {
+    [void](Use-FakeTools)
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "C2" -Port (Get-FreeTcpPort) -Failures $failures -ConnectTimeoutMs 200 -WaitSec 1 -StartAction { throw "boom" }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason 'boom'
+}
+
+Invoke-TestCase "step-missing-required-file-does-not-start" {
+    [void](Use-FakeTools)
+    $failures = New-FailureList
+    $started = [ref]$false
+    $missing = Join-Path (New-TestSandbox) ".env.dev"
+    $step = Invoke-HttpServiceStep -Name "C2" -Port (Get-FreeTcpPort) -Failures $failures -ConnectTimeoutMs 200 -RequiredPaths @($missing) -StartAction { $started.Value = $true }
+    Assert-Equal "failed" $step.Outcome
+    Assert-False $started.Value
+    Assert-Match $failures[0].Reason '\.env\.dev'
+}
+
+Invoke-TestCase "step-dry-run-does-not-start" {
+    [void](Use-FakeTools)
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "C2" -Port (Get-FreeTcpPort) -Failures $failures -ConnectTimeoutMs 200 -DryRun -StartAction { $started.Value = $true }
+    Assert-Equal "would-start" $step.Outcome
+    Assert-False $started.Value
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "step-dry-run-reports-an-excluded-port" {
+    $port = Get-FreeTcpPort
+    [void](Use-FakeTools -NetshText "      $port       $port`n")
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -DryRun -StartAction { }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason 'bind'
+}
+
+# ─── Invoke-VoicevoxStep ──────────────────────────────────────
+
+$pinnedImage = "voicevox/voicevox_engine:cpu-0.26.0"
+
+Invoke-TestCase "voicevox-pinned-version-running-is-ok" {
+    $server = Start-FakeHttpServer -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } }
+    $scenario = Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "$pinnedImage`n" })
+    $failures = New-FailureList
+    Assert-Equal "running" (Invoke-VoicevoxStep -Config (New-TestConfig -VoicevoxPort $server.Port) -Failures $failures)
+    Assert-Equal 0 $failures.Count
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker").Count "docker の状態を変えない"
+}
+
+Invoke-TestCase "voicevox-other-version-on-the-port-is-a-failure" {
+    # ポートが開いていてもスキップせず、版を見る。
+    $server = Start-FakeHttpServer -Routes @{ "/version" = @{ Status = 200; Body = '"0.20.0"' } }
+    [void](Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "" }))
+    $failures = New-FailureList
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig -VoicevoxPort $server.Port) -Failures $failures)
+    Assert-Match $failures[0].Reason '0\.20\.0'
+}
+
+Invoke-TestCase "voicevox-old-image-container-is-refused-before-start" {
+    $scenario = Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "voicevox/voicevox_engine:latest`n" })
+    $failures = New-FailureList
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig) -Failures $failures)
+    Assert-Match $failures[0].Reason 'latest'
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker").Count "docker start しない"
+}
+
+Invoke-TestCase "voicevox-listening-without-version-is-a-failure" {
+    $server = Start-FakeHttpServer -Routes @{}
+    [void](Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "" }))
+    $failures = New-FailureList
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig -VoicevoxPort $server.Port) -Failures $failures -DryRun)
+    Assert-Match $failures[0].Reason '/version'
+}
+
+Invoke-TestCase "voicevox-dry-run-changes-nothing" {
+    $scenario = Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "" })
+    $failures = New-FailureList
+    Assert-Equal "would-start" (Invoke-VoicevoxStep -Config (New-TestConfig) -Failures $failures -DryRun)
+    Assert-Equal 0 $failures.Count
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^(run|start)' }).Count
+}
+
+Invoke-TestCase "voicevox-new-container-uses-loopback-and-the-pinned-image" {
+    $scenario = Use-FakeTools -Docker @(
+        @{ match = "^ps -a"; stdout = "" },
+        @{ match = "^run"; exit = 1 }
+    )
+    $failures = New-FailureList
+    $config = New-TestConfig
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config $config -Failures $failures)
+    $run = @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^run' })[0]
+    Assert-Match $run.joined "-p 127\.0\.0\.1:$($config.Ports.Voicevox):50021"
+    Assert-Match $run.joined ([regex]::Escape($pinnedImage))
+}
+
+Invoke-TestCase "voicevox-existing-pinned-container-is-started-not-recreated" {
+    $scenario = Use-FakeTools -Docker @(
+        @{ match = "^ps -a"; stdout = "$pinnedImage`n" },
+        @{ match = "^start aibyss-voicevox"; exit = 1 }
+    )
+    $failures = New-FailureList
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig) -Failures $failures)
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^start' }).Count
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^run' }).Count
+}
+
+# ─── Invoke-ExposureCheck ─────────────────────────────────────
+
+Invoke-TestCase "exposure-loopback-only-passes" {
+    $config = New-TestConfig
+    $port = $config.Ports.Redis
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.1")
+    [void](Use-FakeTools -Docker @(@{ match = "^ps --format"; stdout = "redis`t127.0.0.1:$port->6379/tcp`n" }))
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "Redis" } -RunningPorts @($port) -DockerPorts @($port)
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "exposure-reachable-from-lan-fails" {
+    $config = New-TestConfig
+    $port = $config.Ports.C2Dev
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.1")
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.2")
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "C2 (dev)" } -RunningPorts @($port)
+    Assert-Equal 1 $failures.Count
+    Assert-Equal "C2 (dev)" $failures[0].Name
+    Assert-Match $failures[0].Reason '127\.0\.0\.2'
+}
+
+Invoke-TestCase "exposure-running-port-unreachable-on-loopback-fails" {
+    $config = New-TestConfig
+    $port = $config.Ports.Redis
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "Redis" } -RunningPorts @($port)
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason "127\.0\.0\.1:$port"
+}
+
+Invoke-TestCase "exposure-stopped-other-mode-port-is-not-required" {
+    # dev のとき prod の C2 は動いていなくてよい。LAN へ出ていないことだけを確かめる。
+    $config = New-TestConfig
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $config.Ports.C2Prod = "C2 (prod)" }
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "exposure-docker-publish-on-all-interfaces-fails" {
+    $config = New-TestConfig
+    $port = $config.Ports.Voicevox
+    [void](Use-FakeTools -Docker @(@{ match = "^ps --format"; stdout = "aibyss-voicevox`t0.0.0.0:$port->50021/tcp`n" }))
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "VOICEVOX" } -DockerPorts @($port)
+    Assert-Equal 1 $failures.Count
+    Assert-Equal "VOICEVOX" $failures[0].Name
+    Assert-Match $failures[0].Reason '0\.0\.0\.0'
+}
+
+Invoke-TestCase "exposure-unreadable-docker-ps-fails" {
+    $config = New-TestConfig
+    [void](Use-FakeTools -Docker @(@{ match = "^ps --format"; exit = 1 }))
+    $failures = New-FailureList
+    Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $config.Ports.Redis = "Redis" } -DockerPorts @($config.Ports.Redis)
+    Assert-Equal "Docker" $failures[0].Name
+}
+
+$env:PATH = $realPath
+Complete-TestFile -ResultPath $ResultPath
