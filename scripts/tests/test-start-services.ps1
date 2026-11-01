@@ -474,11 +474,13 @@ Invoke-TestCase "ports-from-the-env-files-are-used-by-start-and-status" {
     # ポートが Windows の除外レンジに入ったときなど、README のとおりに .env で変えられること。
     $fixture = New-StartFixture -PortsInEnvFiles
     Start-HealthyServices -Fixture $fixture
-    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    # -DryRun で流す（読み取りが壊れて別のポートを見ると、窓を開く手順まで進むため）。
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text "\[3/4\] C2 \(dev, port $($fixture.Ports.C2Dev)\)"
     Assert-Match $run.Text "\[4/4\] V2 \(dev, port $($fixture.Ports.V2)\)"
-    Assert-Match $run.Text '起動完了'
+    Assert-Match $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
+    Assert-Match $run.Text '判定: 問題なし'
 
     $scenario = New-FakeToolScenario -Directory $fixture.Dir -Rules @{ docker = @(@{ match = "."; exit = 1 }) }
     $status = Invoke-ChildScript -ScriptPath (Join-Path $script:ScriptsDir "status.ps1") -Environment (Get-FakeToolEnvironment -Scenario $scenario) -Arguments @("-OverridesPath", $fixture.OverridesPath)

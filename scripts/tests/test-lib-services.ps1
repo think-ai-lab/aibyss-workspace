@@ -330,7 +330,7 @@ Invoke-TestCase "window-stays-open-with-the-title-and-the-script" {
 
 Invoke-TestCase "window-survives-quotes-and-repeated-spaces" {
     foreach ($path in @(
-        "C:\Users\O'Neil\repos\run_dev.ps1",
+        "C:\Users\it's\repos\run_dev.ps1",
         "C:\two  spaces\run_dev.ps1",
         "C:\日本語 の  パス\it's  both\run_prod.ps1",
         "C:\curly$([char]0x2019)quote\run_dev.ps1"

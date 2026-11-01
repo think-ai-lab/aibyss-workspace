@@ -15,6 +15,9 @@ foreach ($lib in @("net", "failures", "docker", "config", "stop")) {
 $script:DisposableChildren = [System.Collections.Generic.List[object]]::new()
 $script:RealPorts = @(6379, 15021, 8100, 8101, 3200, 18080)
 
+# 実の窓が巻き込まれていないことを最後に確かめるための控え。読むだけで、何も変えない。
+$script:RealWindowsBefore = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match '^aibyss-(c2|v2|irodori)-' } | ForEach-Object { $_.Id })
+
 function New-StopScriptCopy {
     <#
     .SYNOPSIS
@@ -169,7 +172,9 @@ function Invoke-StopServices {
     $scenario = New-FakeToolScenario -Directory $Fixture.Dir -Rules @{ docker = $DockerRules }
     $environment = Get-FakeToolEnvironment -Scenario $scenario -Extra @{ PATH = Get-PathWithoutRealDocker }
     $result = Invoke-ChildScript -ScriptPath $script:StopCopy.Script -Environment $environment -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
-    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Scenario = $scenario }
+    $text = "$($result.StdOut)`n$($result.StdErr)"
+    Assert-NotMatch $text 'を閉じる' "テストのパターンに一致する窓はない"
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = $text; Scenario = $scenario }
 }
 
 function Start-DisposableListener {
@@ -384,7 +389,6 @@ Invoke-TestCase "all-stopped-exits-0-and-keeps-redis" {
     Assert-Match $run.Text '稼働継続'
     Assert-Match $run.Text '停止完了'
     Assert-NotMatch $run.Text '\[FAIL\]'
-    Assert-NotMatch $run.Text 'を閉じる' "パターンに一致する窓はない"
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^(stop|compose)' }).Count
 }
 
@@ -554,6 +558,14 @@ Invoke-TestCase "docker-down-with-an-open-port-is-listed" {
     $run = Invoke-StopServices -Fixture $fixture -DockerRules @(@{ match = "^info"; exit = 1 })
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Match $run.Text "\[FAIL\] VOICEVOX: port $port は開いていますが"
+}
+
+Invoke-TestCase "real-windows-are-untouched" {
+    # 最後に確かめる。ここまでのどのテストも、実のサービスの窓を閉じていない。
+    $after = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    foreach ($id in $script:RealWindowsBefore) {
+        Assert-True ($id -in $after) "実の窓のプロセスが消えました: $id"
+    }
 }
 
 Stop-DisposableListeners

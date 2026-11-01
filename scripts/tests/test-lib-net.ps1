@@ -6,6 +6,11 @@ foreach ($lib in @("net", "ports", "config", "failures")) {
     . (Join-Path $script:ScriptsDir "lib/$lib.ps1")
 }
 
+# 手元のシェルの設定が判定に混ざらないようにする（このテストのプロセスの中だけの変更）。
+foreach ($name in @("V2_HUD_HOST", "V2_HUD_PORT", "C2_API_PORT")) {
+    Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+}
+
 Invoke-TestCase "tcp-open-port-connects" {
     $port = Get-FreeTcpPort
     [void](Start-FakeTcpListener -Port $port)
@@ -276,26 +281,17 @@ function New-ConfigFixture {
 }
 
 Invoke-TestCase "config-defaults-match-the-suite" {
-    $savedC2 = $env:C2_API_PORT
-    $savedV2 = $env:V2_HUD_PORT
-    try {
-        $env:C2_API_PORT = $null
-        $env:V2_HUD_PORT = $null
-        $config = New-ConfigFixture
-        Assert-Equal 6379 $config.Ports.Redis
-        Assert-Equal 15021 $config.Ports.Voicevox
-        Assert-Equal 8100 $config.Ports.C2Prod
-        Assert-Equal 8101 $config.Ports.C2Dev
-        Assert-Equal 3200 $config.Ports.V2Dev
-        Assert-Equal 3200 $config.Ports.V2Prod
-        Assert-Equal 18080 $config.Ports.Irodori
-        Assert-Equal 0 @($config.PortProblems).Count
-        Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" $config.VoicevoxImage
-        Assert-Equal "0.26.0" $config.VoicevoxVersion
-    } finally {
-        $env:C2_API_PORT = $savedC2
-        $env:V2_HUD_PORT = $savedV2
-    }
+    $config = New-ConfigFixture
+    Assert-Equal 6379 $config.Ports.Redis
+    Assert-Equal 15021 $config.Ports.Voicevox
+    Assert-Equal 8100 $config.Ports.C2Prod
+    Assert-Equal 8101 $config.Ports.C2Dev
+    Assert-Equal 3200 $config.Ports.V2Dev
+    Assert-Equal 3200 $config.Ports.V2Prod
+    Assert-Equal 18080 $config.Ports.Irodori
+    Assert-Equal 0 @($config.PortProblems).Count
+    Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" $config.VoicevoxImage
+    Assert-Equal "0.26.0" $config.VoicevoxVersion
 }
 
 Invoke-TestCase "config-reads-the-ports-each-mode-uses" {
