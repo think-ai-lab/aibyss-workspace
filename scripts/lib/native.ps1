@@ -27,9 +27,6 @@ function Invoke-NativeCapture {
     .PARAMETER Environment
         子プロセスへ渡す環境の変更。値が $null の名前は外し、空文字は空のまま渡す。
 
-    .PARAMETER OutputEncoding
-        出力を読むときの文字コード。既定は UTF-8。
-
     .OUTPUTS
         PSCustomObject。Started（起動できたか）, TimedOut, ExitCode（終わらなければ $null）, StdOut, StdErr
     #>
@@ -38,8 +35,7 @@ function Invoke-NativeCapture {
         [string[]]$ArgumentList = @(),
         [int]$TimeoutSec = 30,
         [string]$WorkingDirectory = "",
-        [hashtable]$Environment = @{},
-        [System.Text.Encoding]$OutputEncoding = $null
+        [hashtable]$Environment = @{}
     )
 
     $notStarted = [pscustomobject]@{ Started = $false; TimedOut = $false; ExitCode = $null; StdOut = ""; StdErr = "" }
@@ -49,8 +45,8 @@ function Invoke-NativeCapture {
         return $notStarted
     }
 
-    $encoding = if ($OutputEncoding) { $OutputEncoding } else { [System.Text.UTF8Encoding]::new($false) }
-    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($command.Source)
+    $encoding = [System.Text.UTF8Encoding]::new($false)
+    $startInfo =[System.Diagnostics.ProcessStartInfo]::new($command.Source)
     foreach ($argument in $ArgumentList) {
         $startInfo.ArgumentList.Add($argument)
     }

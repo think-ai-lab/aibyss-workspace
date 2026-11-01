@@ -6,7 +6,7 @@ param([string]$ResultPath = "")
 
 $script:AllPs1 = @(Get-ChildItem -LiteralPath $script:ScriptsDir -Recurse -File -Filter "*.ps1")
 $script:Bats = @(Get-ChildItem -LiteralPath $script:ScriptsDir -File -Filter "*.bat")
-$script:Cmds = @(Get-ChildItem -LiteralPath $script:FakeToolsDir -File -Filter "*.cmd")
+$script:Cmds = @(Get-ChildItem -LiteralPath $script:TestsDir -Recurse -File -Filter "*.cmd")
 
 function Read-ScriptAst {
     <#
@@ -153,7 +153,8 @@ Invoke-TestCase "bats-call-the-right-commands" {
     Assert-Match (Get-Content -LiteralPath (Join-Path $script:ScriptsDir "aibyss-stop.bat") -Raw) 'aibyss\.ps1" stop -StopRedis'
 }
 
-Invoke-TestCase "fake-tool-cmds-are-ascii-crlf" {
+Invoke-TestCase "test-cmds-are-ascii-crlf" {
+    Assert-True ("pwsh-utf8.cmd" -in @($script:Cmds | ForEach-Object { $_.Name }))
     foreach ($cmd in $script:Cmds) {
         Assert-AsciiCrlf -Path $cmd.FullName
     }

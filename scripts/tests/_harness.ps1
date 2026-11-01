@@ -16,7 +16,7 @@ $script:FakeToolsDir = Join-Path $PSScriptRoot "fake-tools"
 $script:TestCases = [System.Collections.Generic.List[pscustomobject]]::new()
 $script:Sandboxes = [System.Collections.Generic.List[string]]::new()
 $script:FakeServers = [System.Collections.Generic.List[object]]::new()
-$script:ChildEncoding = $null
+$script:ChildWrapper = Join-Path $PSScriptRoot "pwsh-utf8.cmd"
 
 . (Join-Path $script:ScriptsDir "lib/native.ps1")
 
@@ -488,30 +488,67 @@ function Get-FakeToolEnvironment {
 
 # ─── 子プロセス ───────────────────────────────────────────────
 
-function Get-ChildConsoleEncoding {
+function Wait-ProcessExit {
     <#
     .SYNOPSIS
-        子の pwsh が標準出力へ書くときの文字コードを返す。
+        プロセスが終わるまで待つ。
 
-    .DESCRIPTION
-        WHY: 窓のない子プロセスのコンソールは、この機械の既定のコードページで動く。
-        決め打ちすると、日本語の出力の比較が環境によって落ちる。一度だけ子に聞いて覚える。
+    .PARAMETER ProcessId
+        プロセスの ID。
+
+    .PARAMETER TimeoutSec
+        待つ上限。
 
     .OUTPUTS
-        System.Text.Encoding
+        bool（上限までに終わったか）
     #>
-    if (-not $script:ChildEncoding) {
-        $pwsh = (Get-Process -Id $PID).Path
-        $probe = Invoke-NativeCapture -FilePath $pwsh -ArgumentList @("-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding.CodePage")
-        $script:ChildEncoding = [System.Text.Encoding]::GetEncoding([int]$probe.StdOut.Trim())
+    param(
+        [Parameter(Mandatory)][int]$ProcessId,
+        [int]$TimeoutSec = 5
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -ge $deadline) {
+            return $false
+        }
+        Start-Sleep -Milliseconds 100
     }
-    return $script:ChildEncoding
+    return $true
+}
+
+function ConvertTo-QuotedArgument {
+    <#
+    .SYNOPSIS
+        引数を、Windows の標準の読み方で 1 つの引数へ戻る形に引用する。
+
+    .DESCRIPTION
+        " の前の \ を倍にして " を \" にし、末尾の \ も倍にしてから、全体を " で包む。
+
+    .PARAMETER Value
+        引数。
+
+    .OUTPUTS
+        string
+    #>
+    param([AllowEmptyString()][string]$Value = "")
+
+    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
+    return "`"$escaped`""
 }
 
 function Invoke-ChildScript {
     <#
     .SYNOPSIS
         スクリプトを別の pwsh で -File 実行し、終了コードと出力を返す。
+
+    .DESCRIPTION
+        子は pwsh-utf8.cmd から起動して console を UTF-8 にし、出力も常に UTF-8 で読む。
+        WHY: 窓のない子の console は機械の既定のコードページで動く。テストは日本語の出力を比べるので、日本語を
+        表せないコードページ（英語版 Windows の 437 など）では、実装が正しくても ? に潰れて赤くなる。
+
+        コマンドラインは環境変数で渡す。
+        WHY: cmd の引数へ渡すと cmd が読み直すので、& を含むパスなどで割れ、終了コードまで変わる。
 
     .PARAMETER ScriptPath
         実行するスクリプト。
@@ -536,6 +573,11 @@ function Invoke-ChildScript {
     )
 
     $pwsh = (Get-Process -Id $PID).Path
-    $allArguments = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ScriptPath) + $Arguments
-    return Invoke-NativeCapture -FilePath $pwsh -ArgumentList $allArguments -Environment $Environment -TimeoutSec $TimeoutSec -OutputEncoding (Get-ChildConsoleEncoding)
+    $commandLine = @($pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ScriptPath) + $Arguments
+    $childEnvironment = @{}
+    foreach ($name in $Environment.Keys) {
+        $childEnvironment[$name] = $Environment[$name]
+    }
+    $childEnvironment["AIBYSS_CHILD_COMMAND"] = @($commandLine | ForEach-Object { ConvertTo-QuotedArgument -Value $_ }) -join " "
+    return Invoke-NativeCapture -FilePath $script:ChildWrapper -Environment $childEnvironment -TimeoutSec $TimeoutSec
 }
