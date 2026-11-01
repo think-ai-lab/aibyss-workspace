@@ -507,7 +507,8 @@ Invoke-TestCase "prod-reads-the-ports-of-prod" {
 Invoke-TestCase "unreadable-port-is-listed-before-anything-starts" {
     $fixture = New-StartFixture -PortsInEnvFiles
     Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_PORT=not-a-port" -Encoding UTF8
-    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    # -DryRun で流す（読み取りが壊れると、窓を開く手順まで進むため）。
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Match $run.Text '\[FAIL\] V2: V2_HUD_PORT の値 ''not-a-port'' をポート番号として読めません'
     Assert-NotMatch $run.Text '起動完了'

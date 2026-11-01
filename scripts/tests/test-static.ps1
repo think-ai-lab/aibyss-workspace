@@ -166,11 +166,12 @@ Invoke-TestCase "documents-do-not-open-c2-to-the-lan" {
     $git = Invoke-NativeCapture -FilePath "git" -ArgumentList @("-C", $wsDir, "ls-files", "-z", "--", "*.md")
     if ($git.Started -and $git.ExitCode -eq 0) {
         $documents = @($git.StdOut -split "`0" | Where-Object { $_ } | ForEach-Object { Join-Path $wsDir $_ })
+        # 探す場所を誤って 0 件のまま通らないように。
+        Assert-True ($documents.Count -ge 10) "文書が見つかりません: $($documents.Count)"
     } else {
-        # git のない写しでは、ディレクトリの .md を全部見る。
+        # git のない写しでは、ディレクトリにある .md を見る（scripts だけの写しなら 0 件）。
         $documents = @(Get-ChildItem -LiteralPath $wsDir -Recurse -File -Filter "*.md" | ForEach-Object { $_.FullName })
     }
-    Assert-True ($documents.Count -ge 10) "文書が見つかりません: $($documents.Count)"
     foreach ($document in $documents) {
         $text = Get-Content -LiteralPath $document -Raw -Encoding UTF8
         Assert-NotMatch "$text" '--host\s+0\.0\.0\.0' (Split-Path -Leaf $document)
