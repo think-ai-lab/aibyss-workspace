@@ -142,6 +142,8 @@ function Invoke-HttpServiceStep {
 
     $baseUrl = "http://${Address}:$Port"
     $stopHint = "aibyss stop で止めてから流し直してください"
+    # 200 でも、バスを読んでいないなら Suite としては動いていない。起動完了と言わない。
+    $disabledReason = "/health が disabled です。REDIS_URL が空で、イベントを受け取っていません"
 
     if (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs) {
         $health = Get-ServiceHealth -BaseUrl $baseUrl
@@ -155,8 +157,7 @@ function Invoke-HttpServiceStep {
             return [pscustomobject]@{ Outcome = "running"; Health = $health }
         }
         if ($health.State -eq "disabled") {
-            # 200 でも、バスを読んでいないなら Suite としては動いていない。起動完了と言わない。
-            Add-Failure -List $Failures -Name $Name -Reason "/health が disabled です。REDIS_URL が空で、イベントを受け取っていません"
+            Add-Failure -List $Failures -Name $Name -Reason $disabledReason
             return [pscustomobject]@{ Outcome = "failed"; Health = $health }
         }
         Add-Failure -List $Failures -Name $Name -Reason "port $Port は listen 中ですが /health が 200 ではありません ($(Format-HealthDetail -Health $health))" -Detail @("動いているプロセスを止めてから流し直してください (aibyss stop)")
@@ -188,6 +189,10 @@ function Invoke-HttpServiceStep {
     }
 
     $health = Wait-ServiceHealth -BaseUrl $baseUrl -TimeoutSec $WaitSec
+    if ($health.State -eq "disabled") {
+        Add-Failure -List $Failures -Name $Name -Reason $disabledReason
+        return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+    }
     if ($health.State -eq "ok") {
         $streamProblem = if ($ExpectedStream) { Get-HealthStreamProblem -Health $health -ExpectedStream $ExpectedStream -Port $Port }
         if ($streamProblem) {

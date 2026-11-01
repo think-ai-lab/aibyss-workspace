@@ -126,6 +126,10 @@ function Wait-ServiceHealth {
     .SYNOPSIS
         /health が ok になるまで待ち、最後に読んだ結果を返す。
 
+    .DESCRIPTION
+        disabled を見たら待たずに返す。
+        WHY: REDIS_URL が空なのは設定なので、待っても変わらない。C2 の 90 秒を待たせるだけになる。
+
     .PARAMETER BaseUrl
         サービスのベース URL。
 
@@ -147,7 +151,7 @@ function Wait-ServiceHealth {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
         $health = Get-ServiceHealth -BaseUrl $BaseUrl
-        if ($health.State -eq "ok") {
+        if ($health.State -in @("ok", "disabled")) {
             return $health
         }
         Start-Sleep -Milliseconds $PollMs

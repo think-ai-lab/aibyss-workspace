@@ -168,6 +168,22 @@ Invoke-TestCase "step-started-on-the-expected-stream-is-started" {
     Assert-Equal 0 $failures.Count
 }
 
+Invoke-TestCase "step-started-disabled-says-why-at-once" {
+    # 窓を開いた後の disabled も、起動済みのときと同じ文言で、待たずに失敗にする。
+    [void](Use-FakeTools)
+    $port = Get-FreeTcpPort
+    $failures = New-FailureList
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $port -Failures $failures -ConnectTimeoutMs 300 -WaitSec 30 -ExpectedStream "aibyss:events" -StartAction {
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"disabled","stream":"aibyss:events"}' } })
+    }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason '/health が disabled です。REDIS_URL が空で'
+    Assert-NotMatch $failures[0].Reason '秒待っても'
+    Assert-True ($watch.Elapsed.TotalSeconds -lt 15) "上限まで待たない: $($watch.Elapsed.TotalSeconds)"
+}
+
 Invoke-TestCase "step-listening-without-health-is-a-failure" {
     # /health のない古いプロセスや、別のプログラムがポートを使っているとき。
     $server = Start-FakeHttpServer -Routes @{}

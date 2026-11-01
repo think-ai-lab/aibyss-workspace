@@ -208,6 +208,14 @@ Invoke-TestCase "wait-returns-at-once-when-ok" {
     Assert-True ($watch.Elapsed.TotalSeconds -lt 10) "ok なら待たない"
 }
 
+Invoke-TestCase "wait-returns-at-once-when-disabled" {
+    # REDIS_URL が空なのは設定なので、待っても変わらない。
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"disabled","stream":"aibyss:events"}' } }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    Assert-Equal "disabled" (Wait-ServiceHealth -BaseUrl $server.Url -TimeoutSec 30).State
+    Assert-True ($watch.Elapsed.TotalSeconds -lt 10) "disabled なら待たない"
+}
+
 Invoke-TestCase "voicevox-version-reads-the-json-string" {
     $server = Start-FakeHttpServer -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } }
     Assert-Equal "0.26.0" (Get-VoicevoxVersion -BaseUrl $server.Url)
