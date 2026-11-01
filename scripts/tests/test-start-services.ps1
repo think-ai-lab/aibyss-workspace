@@ -1,5 +1,5 @@
 # start-services.ps1 を丸ごと別のプロセスで流すテスト。
-# 窓を開かないよう、起動が必要になる組み合わせは -DryRun で流す。実サービスへは接続しない
+# 窓を開かないよう、起動が必要になる組み合わせは -DryRun か、Start-Process を隠した写しで流す。実サービスへは接続しない
 # （ポートは overrides で差し替え、LAN 側のアドレスは 127.0.0.2、docker と netsh は偽物）。
 param([string]$ResultPath = "")
 
@@ -50,7 +50,7 @@ function New-StartFixture {
     foreach ($repo in @("aibyss-coral-chronicle", "aibyss-nautilus-v2", "aibyss-lab-lounge")) {
         $scripts = Join-Path (Join-Path $repoRoot $repo) "scripts"
         New-Item -ItemType Directory -Force -Path $scripts | Out-Null
-        # 中身は使わない（窓を開く手順まで進んだら、それ自体がテストの失敗になる）。
+        # 中身は使わない（窓を開く手順まで進むのは記録だけのテストで、他のテストでは進んだこと自体が失敗になる）。
         foreach ($name in @("run_dev.ps1", "run_prod.ps1", "run_irodori_sidecar.ps1")) {
             Set-Content -LiteralPath (Join-Path $scripts $name) -Value "exit 99" -Encoding UTF8
         }
