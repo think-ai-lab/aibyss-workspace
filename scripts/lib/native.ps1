@@ -11,6 +11,7 @@ function Invoke-NativeCapture {
         WHY: 判定に使うコマンドが固まると、起動スクリプトごと止まって何も表示されなくなる。
         時間の上限を持たせて、固まったことも失敗として扱えるようにする。
         環境の変更はこの子プロセスにだけ渡し、呼び出し元のシェルは変えない。
+        待っている間に Ctrl+C で止められたら、子もプロセスツリーごと止める。
 
     .PARAMETER FilePath
         コマンド名または実行ファイルのパス。PATH から探すので .cmd も起動できる。
@@ -78,7 +79,12 @@ function Invoke-NativeCapture {
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
 
-        $finished = $process.WaitForExit($TimeoutSec * 1000)
+        # WHY: 上限の時間をまとめて待つと、その間は PowerShell の停止（Ctrl+C）で割り込めない。子は窓のない別の console で
+        #      動くので Ctrl+C も届かず、固まったテストを 30 分の上限まで止められなくなる。短く待ち直して、止められる隙を作る。
+        $deadline = [datetime]::UtcNow.AddSeconds($TimeoutSec)
+        do {
+            $finished = $process.WaitForExit(200)
+        } while (-not $finished -and [datetime]::UtcNow -lt $deadline)
         if (-not $finished) {
             try { $process.Kill($true) } catch { $null = $_ }
         }
@@ -95,6 +101,10 @@ function Invoke-NativeCapture {
             StdErr   = $stderr
         }
     } finally {
+        # WHY: 途中で止められたときも、窓のない子を残さない（残ると、誰にも見えないまま動き続ける）。
+        if (-not $process.HasExited) {
+            try { $process.Kill($true) } catch { $null = $_ }
+        }
         $process.Dispose()
     }
 }

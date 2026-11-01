@@ -51,6 +51,45 @@ Invoke-TestCase "capture-stops-a-hung-command" {
     Assert-True ($watch.Elapsed.TotalSeconds -lt 30) "上限で止める"
 }
 
+Invoke-TestCase "capture-can-be-stopped-and-stops-the-child" {
+    # Ctrl+C と同じ PowerShell の停止の経路で、上限（ここでは 1800 秒）を待たずに戻り、窓のない子を残さない。
+    $pidPath = Join-Path (New-TestSandbox) "child.pid"
+    $code = "`$PID | Set-Content -LiteralPath '$pidPath'; Start-Sleep -Seconds 30"
+    $runner = [powershell]::Create()
+    [void]$runner.AddScript({
+        param($NativePath, $Pwsh, $Code)
+        . $NativePath
+        $null = Invoke-NativeCapture -FilePath $Pwsh -ArgumentList @("-NoProfile", "-NonInteractive", "-Command", $Code) -TimeoutSec 1800
+    }).AddArgument((Join-Path $script:ScriptsDir "lib/native.ps1")).AddArgument($pwshPath).AddArgument($code)
+
+    $childPid = $null
+    $childGone = $false
+    try {
+        $handle = $runner.BeginInvoke()
+        $deadline = (Get-Date).AddSeconds(20)
+        while (-not $childPid -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            $text = Get-Content -LiteralPath $pidPath -Raw -ErrorAction SilentlyContinue
+            if ($text) {
+                $childPid = [int]$text.Trim()
+            }
+        }
+        Assert-True $childPid "子が起動しない (完了: $($handle.IsCompleted))"
+
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $runner.Stop()
+        Assert-True ($watch.Elapsed.TotalSeconds -lt 10) "止まるまで $($watch.Elapsed.TotalSeconds) 秒かかった"
+        $childGone = Wait-ProcessExit -ProcessId $childPid
+        Assert-True $childGone "子が残っている"
+    } finally {
+        $runner.Dispose()
+        # テストが失敗しても、自分で起動した子を残さない。
+        if ($childPid -and -not $childGone) {
+            Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 Invoke-TestCase "capture-environment-reaches-only-the-child" {
     $env:AIBYSS_TEST_REMOVED = "parent"
     $env:AIBYSS_TEST_KEPT = "parent"
