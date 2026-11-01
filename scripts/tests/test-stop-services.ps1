@@ -890,6 +890,90 @@ Invoke-TestCase "a-terminal-showing-a-service-tab-is-not-closed" {
     Assert-Equal "3" ($found -join ",")
 }
 
+function New-FakeWindowList {
+    <#
+    .SYNOPSIS
+        Get-Process の代わりになる、偽の窓のプロセスの一覧を作る。
+
+    .OUTPUTS
+        PSCustomObject（Id, ProcessName, MainWindowTitle）の配列
+    #>
+    return @(
+        [pscustomobject]@{ Id = 1; ProcessName = "pwsh"; MainWindowTitle = "aibyss-test-c2-dev" },
+        [pscustomobject]@{ Id = 2; ProcessName = "pwsh"; MainWindowTitle = "aibyss-test-v2-dev" },
+        [pscustomobject]@{ Id = 3; ProcessName = "pwsh"; MainWindowTitle = "memo" },
+        [pscustomobject]@{ Id = 4; ProcessName = "WindowsTerminal"; MainWindowTitle = "aibyss-test-c2-dev" }
+    )
+}
+
+Invoke-TestCase "close-service-window-stops-the-matching-windows-and-says-so" {
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $text = Close-ServiceWindow -Processes (New-FakeWindowList) -TitlePattern "^aibyss-test-" -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) } 6>&1 | Out-String
+    Assert-Equal "1,2" ($stoppedIds -join ",") "一致しない窓と Windows Terminal は止めない"
+    Assert-Match $text "'aibyss-test-c2-dev' を閉じる \(PID=1\)"
+    Assert-Match $text "'aibyss-test-v2-dev' を閉じる \(PID=2\)"
+    Assert-NotMatch $text "memo"
+}
+
+Invoke-TestCase "close-service-window-keeps-the-window-running-the-stop" {
+    # サービスの窓のプロンプトから流すと、窓の pwsh は自分か親になる。閉じると Redis の手順と結果の一覧へ進めない。
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $text = Close-ServiceWindow -Processes (New-FakeWindowList) -TitlePattern "^aibyss-test-" -ExcludeIds @(1, 99) -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) } 6>&1 | Out-String
+    Assert-Equal "2" ($stoppedIds -join ",")
+    Assert-Match $text "'aibyss-test-c2-dev': 流している窓は閉じません"
+    Assert-NotMatch $text "'aibyss-test-c2-dev' を閉じる"
+}
+
+Invoke-TestCase "close-service-window-carries-on-past-a-window-that-already-closed" {
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $text = Close-ServiceWindow -Processes (New-FakeWindowList) -TitlePattern "^aibyss-test-" -StopProcess {
+        param($ProcessId)
+        if ($ProcessId -eq 1) { throw "Cannot find a process" }
+        $stoppedIds.Add($ProcessId)
+    } 6>&1 | Out-String
+    Assert-Equal "2" ($stoppedIds -join ",") "次の窓へ進む"
+    Assert-NotMatch $text "'aibyss-test-c2-dev' を閉じる"
+    Assert-Match $text "'aibyss-test-v2-dev' を閉じる"
+}
+
+Invoke-TestCase "self-and-ancestors-are-found-through-the-parents" {
+    $rows = @(
+        [pscustomobject]@{ ProcessId = 10; ParentProcessId = 20; Name = "pwsh.exe"; CommandLine = "" },
+        [pscustomobject]@{ ProcessId = 20; ParentProcessId = 30; Name = "cmd.exe"; CommandLine = "" },
+        [pscustomobject]@{ ProcessId = 30; ParentProcessId = 40; Name = "pwsh.exe"; CommandLine = "" },
+        [pscustomobject]@{ ProcessId = 99; ParentProcessId = 30; Name = "pwsh.exe"; CommandLine = "" },
+        # 親の ID は使い回されることがあるので、輪になっても止まる。
+        [pscustomobject]@{ ProcessId = 50; ParentProcessId = 51; Name = "pwsh.exe"; CommandLine = "" },
+        [pscustomobject]@{ ProcessId = 51; ParentProcessId = 50; Name = "pwsh.exe"; CommandLine = "" },
+        [pscustomobject]@{ ProcessId = 60; ParentProcessId = 0; Name = "pwsh.exe"; CommandLine = "" }
+    )
+    Assert-Equal "10,20,30,40" (@(Get-SelfAndAncestorProcessId -Processes $rows -ProcessId 10) -join ",") "兄弟は含めない"
+    Assert-Equal "50,51" (@(Get-SelfAndAncestorProcessId -Processes $rows -ProcessId 50) -join ",")
+    Assert-Equal "60" (@(Get-SelfAndAncestorProcessId -Processes $rows -ProcessId 60) -join ",") "PID 0 まではたどらない"
+    # 一覧が読めなくても、自分だけは外す。
+    Assert-Equal "70" (@(Get-SelfAndAncestorProcessId -Processes @() -ProcessId 70) -join ",")
+}
+
+Invoke-TestCase "stop-services-wires-the-window-step-to-the-real-stop-and-excludes-itself" {
+    # 窓を本当に閉じる経路は、テストで窓を開かないと通らない。止める処理は使い捨てを本当に止めるテストと同じ変数なので、
+    # 配線だけを構文で確かめる（渡す処理を差し替えても赤くならない穴を塞ぐ）。
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:ScriptsDir "stop-services.ps1"), [ref]$null, [ref]$errors)
+    Assert-Equal 0 @($errors).Count
+    $find = { param($commandName) $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq $commandName }, $true) }
+    $close = @(& $find "Close-ServiceWindow")
+    Assert-Equal 1 $close.Count
+    Assert-Match $close[0].Extent.Text '-TitlePattern \$cfg\.WindowTitlePattern\b'
+    Assert-Match $close[0].Extent.Text '-StopProcess \$stopProcess\b'
+    Assert-Match $close[0].Extent.Text '-ExcludeIds \$selfAndParents\b'
+    $sweep = @(& $find "Stop-LeftoverServiceProcess")
+    Assert-Equal 1 $sweep.Count
+    Assert-Match $sweep[0].Extent.Text '-ExcludeIds \$selfAndParents\b'
+    Assert-Equal 1 @(& $find "Invoke-RedisStop").Count
+    # サービスが止まってから窓を閉じる。逆だと、子のサービスが生きたままシェルだけが消える。
+    Assert-True ($sweep[0].Extent.StartOffset -lt $close[0].Extent.StartOffset) "サービスを探して止めてから窓を閉じる"
+}
+
 Invoke-TestCase "window-pattern-is-not-written-in-the-script" {
     # 差し替えを素通りして実の窓へ届かないように、パターンは設定からだけ読む。
     Assert-NotMatch (Get-Content -LiteralPath (Join-Path $script:ScriptsDir "stop-services.ps1") -Raw -Encoding UTF8) 'c2\|v2\|irodori'

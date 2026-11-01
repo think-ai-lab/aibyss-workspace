@@ -74,6 +74,9 @@ function Find-PortOwner {
 $stopProcess = { param($ProcessId) Stop-Process -Id $ProcessId -Force -ErrorAction Stop }
 $listProcesses = { Get-CimInstance Win32_Process -ErrorAction Stop }
 
+# stop を流している自分と親は止めない。一覧が読めなければ自分だけになる（親のシェルを止めても、自分は最後まで流れる）。
+$selfAndParents = @(Get-SelfAndAncestorProcessId -Processes @(try { & $listProcesses } catch { $null = $_ }) -ProcessId $PID)
+
 $stopArguments = @{
     Failures         = $failures
     ConnectTimeoutMs = $cfg.ConnectTimeoutMs
@@ -121,7 +124,7 @@ Write-Host "[irodori-TTS] サイドカー..." -ForegroundColor Yellow
 # ─── 設定の外で動いているサービス ─────────────────────────────
 
 Write-Host "[確認] 設定の外で動いているサービス..." -ForegroundColor Yellow
-[void](Stop-LeftoverServiceProcess -Pattern $cfg.ServiceProcessPattern -Names $cfg.ServiceProcessNames -Failures $failures -ListProcesses $listProcesses -StopProcess $stopProcess -ExcludeIds @($PID))
+[void](Stop-LeftoverServiceProcess -Pattern $cfg.ServiceProcessPattern -Names $cfg.ServiceProcessNames -Failures $failures -ListProcesses $listProcesses -StopProcess $stopProcess -ExcludeIds $selfAndParents)
 
 # ─── VOICEVOX (docker container) ──────────────────────────────
 
@@ -133,16 +136,7 @@ Invoke-VoicevoxStop -Config $cfg -Failures $failures -DockerState $dockerState
 
 # C2/V2 内部の uvicorn/tsx を kill しても、それを起動した親 PowerShell は
 # プロンプトに戻って残ることがある。タイトルマッチで明示的に閉じる。
-$ghostWindows = @(Find-ServiceWindowProcess -Processes @(Get-Process -ErrorAction SilentlyContinue) -TitlePattern $cfg.WindowTitlePattern)
-foreach ($proc in $ghostWindows) {
-    try {
-        Stop-Process -Id $proc.Id -Force -ErrorAction Stop
-        Write-Host "  PowerShell ウィンドウ '$($proc.MainWindowTitle)' を閉じる" -ForegroundColor Green
-    } catch {
-        # 既に閉じている場合は無視
-        $null = $_
-    }
-}
+Close-ServiceWindow -Processes @(Get-Process -ErrorAction SilentlyContinue) -TitlePattern $cfg.WindowTitlePattern -StopProcess $stopProcess -ExcludeIds $selfAndParents
 
 # ─── Redis ────────────────────────────────────────────────────
 

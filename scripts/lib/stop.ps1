@@ -409,6 +409,87 @@ function Find-ServiceWindowProcess {
     return @($Processes | Where-Object { $_.MainWindowTitle -match $TitlePattern -and $_.ProcessName -in @("pwsh", "powershell") })
 }
 
+function Get-SelfAndAncestorProcessId {
+    <#
+    .SYNOPSIS
+        指定のプロセスと、ParentProcessId でたどった親の ID を返す。
+
+    .DESCRIPTION
+        親の ID は使い回されることがあるので、別のプログラムの ID が混ざることがある。混ざっても、そのプロセスを
+        止めないだけで害がない。輪になっても止まる。
+
+    .PARAMETER Processes
+        プロセスの一覧（ProcessId, ParentProcessId を持つもの。Win32_Process の結果）。読めなければ空でよい。
+
+    .PARAMETER ProcessId
+        たどり始めるプロセスの ID。
+
+    .OUTPUTS
+        int の配列（先頭は ProcessId）
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Processes = @(),
+        [Parameter(Mandatory)][int]$ProcessId
+    )
+
+    $ids = [System.Collections.Generic.List[int]]::new()
+    $current = $ProcessId
+    while ($current -gt 0 -and $current -notin $ids) {
+        $ids.Add($current)
+        $rows = @($Processes | Where-Object { $_.ProcessId -eq $current })
+        if ($rows.Count -eq 0) {
+            break
+        }
+        $current = [int]$rows[0].ParentProcessId
+    }
+    return $ids.ToArray()
+}
+
+function Close-ServiceWindow {
+    <#
+    .SYNOPSIS
+        残っているサービスの窓を閉じる。
+
+    .DESCRIPTION
+        C2 や V2 を止めても、それを起動した窓の pwsh はプロンプトに戻って残ることがある。
+        stop を流している窓は閉じない。
+        WHY: サービスの窓のプロンプトから流すと、窓の pwsh は自分か親になる。閉じると Redis を止める手順と結果の
+        一覧へ進まないまま窓ごと消え、Redis が無言で残る。
+
+    .PARAMETER Processes
+        プロセスの一覧（Find-ServiceWindowProcess へ渡す形。Get-Process の結果）。
+
+    .PARAMETER TitlePattern
+        窓のタイトルの正規表現（Get-SuiteConfig の WindowTitlePattern）。
+
+    .PARAMETER StopProcess
+        PID を受け取り、そのプロセスを止める処理。失敗は例外で知らせる。
+
+    .PARAMETER ExcludeIds
+        閉じない窓のプロセスの ID（stop を流している自分と親）。
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Processes = @(),
+        [Parameter(Mandatory)][string]$TitlePattern,
+        [Parameter(Mandatory)][scriptblock]$StopProcess,
+        [int[]]$ExcludeIds = @()
+    )
+
+    foreach ($window in @(Find-ServiceWindowProcess -Processes $Processes -TitlePattern $TitlePattern)) {
+        if ($window.Id -in $ExcludeIds) {
+            Write-Host "  PowerShell ウィンドウ '$($window.MainWindowTitle)': 流している窓は閉じません" -ForegroundColor Yellow
+            continue
+        }
+        try {
+            & $StopProcess $window.Id
+            Write-Host "  PowerShell ウィンドウ '$($window.MainWindowTitle)' を閉じる (PID=$($window.Id))" -ForegroundColor Green
+        } catch {
+            # 既に閉じている場合は無視
+            $null = $_
+        }
+    }
+}
+
 function Test-SuiteServiceProcess {
     <#
     .SYNOPSIS
