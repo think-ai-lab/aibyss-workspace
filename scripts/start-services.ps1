@@ -126,6 +126,7 @@ if ($DryRun) {
     $composeExitCode = Invoke-DockerStreaming -ArgumentList $composeArguments -WorkingDirectory $cfg.WsDir
     if ($composeExitCode -ne 0) {
         Add-Failure -List $failures -Name "Redis" -Reason "docker compose up が失敗しました (exit $composeExitCode)" -Detail @(Get-ExcludedPortNote -Port $cfg.Ports.Redis)
+        # WHY: Redis がなければ C2 / V2 の判定は連鎖の赤になるので、失敗を集計せずここで止める。
         Exit-WithFailureReport
     }
     Write-Host "  Redis 起動確認 (healthcheck)" -ForegroundColor Green
