@@ -187,16 +187,163 @@ Invoke-TestCase "v2-probe-address-uses-loopback-unless-a-specific-nic" {
     Assert-Equal "192.0.2.1" (Get-V2ProbeAddress -HudHost "192.0.2.1")
 }
 
+function New-ConfigFixture {
+    <#
+    .SYNOPSIS
+        Get-SuiteConfig が読む偽のリポジトリの配置を作る。
+
+    .DESCRIPTION
+        WHY: ポートは各サービスの .env からも読むので、配置を差し替えないと手元の実の .env を読んでしまう。
+
+    .PARAMETER C2Env
+        C2 の .env の行。
+
+    .PARAMETER C2EnvDev
+        C2 の .env.dev の行。
+
+    .PARAMETER V2Env
+        V2 の .env の行。
+
+    .PARAMETER V2EnvDev
+        V2 の .env.dev の行。
+
+    .PARAMETER Ports
+        overrides の ports。
+
+    .OUTPUTS
+        Get-SuiteConfig の結果
+    #>
+    param(
+        [string[]]$C2Env = @(),
+        [string[]]$C2EnvDev = @(),
+        [string[]]$V2Env = @(),
+        [string[]]$V2EnvDev = @(),
+        [hashtable]$Ports = @{}
+    )
+
+    $sandbox = New-TestSandbox
+    $files = @(
+        @{ Repo = "aibyss-coral-chronicle"; Name = ".env"; Lines = $C2Env },
+        @{ Repo = "aibyss-coral-chronicle"; Name = ".env.dev"; Lines = $C2EnvDev },
+        @{ Repo = "aibyss-nautilus-v2"; Name = ".env"; Lines = $V2Env },
+        @{ Repo = "aibyss-nautilus-v2"; Name = ".env.dev"; Lines = $V2EnvDev }
+    )
+    foreach ($file in $files) {
+        $directory = Join-Path $sandbox $file.Repo
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+        if ($file.Lines.Count -gt 0) {
+            Set-Content -LiteralPath (Join-Path $directory $file.Name) -Value $file.Lines -Encoding UTF8
+        }
+    }
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox; ports = $Ports } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    return Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath
+}
+
 Invoke-TestCase "config-defaults-match-the-suite" {
-    $config = Get-SuiteConfig -ScriptsDir $script:ScriptsDir
-    Assert-Equal 6379 $config.Ports.Redis
-    Assert-Equal 15021 $config.Ports.Voicevox
+    $savedC2 = $env:C2_API_PORT
+    $savedV2 = $env:V2_HUD_PORT
+    try {
+        $env:C2_API_PORT = $null
+        $env:V2_HUD_PORT = $null
+        $config = New-ConfigFixture
+        Assert-Equal 6379 $config.Ports.Redis
+        Assert-Equal 15021 $config.Ports.Voicevox
+        Assert-Equal 8100 $config.Ports.C2Prod
+        Assert-Equal 8101 $config.Ports.C2Dev
+        Assert-Equal 3200 $config.Ports.V2Dev
+        Assert-Equal 3200 $config.Ports.V2Prod
+        Assert-Equal 18080 $config.Ports.Irodori
+        Assert-Equal 0 @($config.PortProblems).Count
+        Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" $config.VoicevoxImage
+        Assert-Equal "0.26.0" $config.VoicevoxVersion
+    } finally {
+        $env:C2_API_PORT = $savedC2
+        $env:V2_HUD_PORT = $savedV2
+    }
+}
+
+Invoke-TestCase "config-reads-the-ports-each-mode-uses" {
+    $config = New-ConfigFixture -C2Env @("C2_API_PORT=18100") -C2EnvDev @("C2_API_PORT=18101") -V2Env @("V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_PORT=13201")
+    Assert-Equal 18100 $config.Ports.C2Prod
+    Assert-Equal 18101 $config.Ports.C2Dev
+    Assert-Equal 13200 $config.Ports.V2Prod
+    Assert-Equal 13201 $config.Ports.V2Dev
+    Assert-Equal 0 @($config.PortProblems).Count
+}
+
+Invoke-TestCase "config-dev-falls-back-to-env-like-the-run-scripts" {
+    # run_dev.ps1 は .env の上に .env.dev を重ねるので、.env.dev になければ .env の値で動く。
+    $config = New-ConfigFixture -C2Env @("C2_API_PORT=18100") -V2Env @("V2_HUD_PORT=13200")
+    Assert-Equal 18100 $config.Ports.C2Dev
+    Assert-Equal 13200 $config.Ports.V2Dev
+}
+
+Invoke-TestCase "config-overrides-win-over-the-service-settings" {
+    # テストが実ポートへ行かないように、差し替えを最優先にする。読めない値があっても問題にしない。
+    $config = New-ConfigFixture -C2Env @("C2_API_PORT=not-a-port") -V2Env @("V2_HUD_PORT=13200") -Ports @{ C2Prod = 20001; C2Dev = 20002; V2 = 20003 }
+    Assert-Equal 20001 $config.Ports.C2Prod
+    Assert-Equal 20002 $config.Ports.C2Dev
+    Assert-Equal 20003 $config.Ports.V2Dev "V2 は dev と prod の両方を差し替える"
+    Assert-Equal 20003 $config.Ports.V2Prod
+    Assert-Equal 0 @($config.PortProblems).Count
+
+    $each = New-ConfigFixture -Ports @{ V2Dev = 20004; V2Prod = 20005 }
+    Assert-Equal 20004 $each.Ports.V2Dev
+    Assert-Equal 20005 $each.Ports.V2Prod
+}
+
+Invoke-TestCase "config-default-ports-can-be-replaced-for-tests" {
+    # .env に値がなければ default_ports、あれば .env。ports は .env より強い。
+    $sandbox = New-TestSandbox
+    $v2Dir = Join-Path $sandbox "aibyss-nautilus-v2"
+    New-Item -ItemType Directory -Force -Path $v2Dir | Out-Null
+    Set-Content -LiteralPath (Join-Path $v2Dir ".env") -Value "V2_HUD_PORT=13200" -Encoding UTF8
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox; default_ports = @{ C2Dev = 20011; C2Prod = 20012; V2 = 20013 } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    $config = Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath
+    Assert-Equal 20011 $config.Ports.C2Dev
+    Assert-Equal 20012 $config.Ports.C2Prod
+    Assert-Equal 13200 $config.Ports.V2Dev ".env が default_ports に勝つ"
+    Assert-Equal 13200 $config.Ports.V2Prod
+
+    '{"default_ports":{"Reddis":1}}' | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    Assert-Throws { Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath } "綴りの誤りを通さない"
+}
+
+Invoke-TestCase "config-unreadable-port-is-a-readable-problem" {
+    foreach ($value in @("abc", "0", "65536", "-1", "80 80", "3200x")) {
+        $config = New-ConfigFixture -V2Env @("V2_HUD_PORT=$value")
+        Assert-Equal $null $config.Ports.V2Prod "既定のポートへ黙って向けない: $value"
+        $problems = @($config.PortProblems | Where-Object { $_.Key -eq "V2Prod" })
+        Assert-Equal 1 $problems.Count $value
+        Assert-Equal "V2" $problems[0].Service
+        Assert-Match $problems[0].Reason 'V2_HUD_PORT'
+        Assert-Match $problems[0].Reason ([regex]::Escape($value))
+        Assert-Match $problems[0].Reason '1 から 65535'
+    }
+}
+
+Invoke-TestCase "config-empty-port-means-the-default" {
+    # C2 の run スクリプトと同じく、空は未指定として扱う。
+    $config = New-ConfigFixture -C2Env @("C2_API_PORT=") -C2EnvDev @("C2_API_PORT=  ") -V2Env @("V2_HUD_PORT=")
     Assert-Equal 8100 $config.Ports.C2Prod
     Assert-Equal 8101 $config.Ports.C2Dev
-    Assert-Equal 3200 $config.Ports.V2
-    Assert-Equal 18080 $config.Ports.Irodori
-    Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" $config.VoicevoxImage
-    Assert-Equal "0.26.0" $config.VoicevoxVersion
+    Assert-Equal 3200 $config.Ports.V2Prod
+    Assert-Equal 0 @($config.PortProblems).Count
+}
+
+Invoke-TestCase "v2-endpoint-uses-the-host-and-port-of-the-mode" {
+    $config = New-ConfigFixture -V2Env @("V2_HUD_HOST=192.0.2.5", "V2_HUD_PORT=13200") -V2EnvDev @("V2_HUD_HOST=0.0.0.0", "V2_HUD_PORT=13201")
+    $prod = Get-V2Endpoint -Config $config -Mode "prod"
+    Assert-Equal "192.0.2.5" $prod.Address
+    Assert-Equal 13200 $prod.Port
+    Assert-Equal "http://192.0.2.5:13200" $prod.Url
+    $dev = Get-V2Endpoint -Config $config -Mode "dev"
+    Assert-Equal "0.0.0.0" $dev.HudHost
+    Assert-Equal "127.0.0.1" $dev.Address
+    Assert-Equal 13201 $dev.Port
+    Assert-Equal "http://127.0.0.1:13201" $dev.Url
 }
 
 Invoke-TestCase "config-rejects-an-unknown-override-key" {

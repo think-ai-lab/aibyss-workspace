@@ -38,11 +38,12 @@ $failures = New-FailureList
 $RunScript = if ($Mode -eq "dev") { "run_dev.ps1" } else { "run_prod.ps1" }
 $ModeEnvFile = if ($Mode -eq "dev") { ".env.dev" } else { ".env" }
 $C2Port = if ($Mode -eq "dev") { $cfg.Ports.C2Dev } else { $cfg.Ports.C2Prod }
-$V2Port = $cfg.Ports.V2  # V2 は dev/prod 共通
 
 # WHY: OBS を別の PC で動かすときは V2 だけを LAN へ出す。指定があるときは loopback 限定の確認から外す。
-$V2HudHost = Get-V2HudHost -V2Dir $cfg.V2Dir -Mode $Mode
-$V2Address = Get-V2ProbeAddress -HudHost $V2HudHost
+$V2Endpoint = Get-V2Endpoint -Config $cfg -Mode $Mode
+$V2Port = $V2Endpoint.Port
+$V2HudHost = $V2Endpoint.HudHost
+$V2Address = $V2Endpoint.Address
 
 # 動いているはずのポートを手順ごとに積み、最後の loopback の確認で使う。
 $RunningPorts = [System.Collections.Generic.List[int]]::new()
@@ -93,7 +94,15 @@ function Start-ServiceWindow {
     Start-Process $PwshPath -ArgumentList $shellArgs | Out-Null
 }
 
-# ─── 0. 前提 (pwsh / docker) ──────────────────────────────────
+# ─── 0. 前提 (ポートの設定 / pwsh / docker) ───────────────────
+
+# WHY: 読めないポートを既定へ読み替えると、そのポートの別のサービスを取り違える。何かを動かす前に止める。
+foreach ($problem in $cfg.PortProblems) {
+    Add-Failure -List $failures -Name $problem.Service -Reason $problem.Reason
+}
+if ($failures.Count -gt 0) {
+    Exit-WithFailureReport
+}
 
 # WHY: 各サービスの窓は pwsh で開く。Windows PowerShell 5.1 へ落とすと、BOM のない UTF-8 の .ps1 を
 #      読めずに呼び先が構文エラーになり、窓の中で落ちるだけで原因が見えなくなる。
@@ -190,20 +199,20 @@ if ($V2HudHost -and $v2Step.Health) {
 # ─── 5. loopback の確認 ───────────────────────────────────────
 
 Write-Host "[確認] 認証のないサービスが LAN へ出ていないか..." -ForegroundColor Yellow
-$GuardedPorts = @{
-    $cfg.Ports.Redis    = "Redis"
-    $cfg.Ports.Voicevox = "VOICEVOX"
-    $cfg.Ports.C2Dev    = "C2 (dev)"
-    $cfg.Ports.C2Prod   = "C2 (prod)"
-}
+# WHY: ポートは設定で変えられるので同じ値が重なることがある。ハッシュのリテラルは重なると例外になるので、1 つずつ入れる。
+$GuardedPorts = @{}
+$GuardedPorts[$cfg.Ports.Redis] = "Redis"
+$GuardedPorts[$cfg.Ports.Voicevox] = "VOICEVOX"
+$GuardedPorts[$cfg.Ports.C2Dev] = "C2 (dev)"
+$GuardedPorts[$cfg.Ports.C2Prod] = "C2 (prod)"
 # WHY: V2_HUD_HOST を指定しているのは、LAN へ出すと決めたとき。そのときは Firewall で相手を絞る運用で、
 #      ここでは失敗にしない。未指定で LAN から繋がるのは、意図しない露出なので失敗にする。
 if ($V2HudHost) {
     Write-Host "  V2_HUD_HOST の指定があるので、port $V2Port は確認から外します" -ForegroundColor Gray
 } else {
-    $GuardedPorts[$cfg.Ports.V2] = "V2"
+    $GuardedPorts[$V2Port] = "V2"
     if ($v2Step.Outcome -in @("running", "started")) {
-        $RunningPorts.Add($cfg.Ports.V2)
+        $RunningPorts.Add($V2Port)
     }
 }
 Invoke-ExposureCheck -Config $cfg -Failures $failures -GuardedPorts $GuardedPorts -RunningPorts $RunningPorts.ToArray() -DockerPorts @($cfg.Ports.Redis, $cfg.Ports.Voicevox)

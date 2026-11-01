@@ -19,12 +19,18 @@ function New-StartFixture {
     .PARAMETER OmitC2DevEnv
         C2 の .env.dev を置かない。
 
+    .PARAMETER PortsInEnvFiles
+        C2 と V2 のポートを overrides の ports ではなく .env に書く（C2 は .env が prod、.env.dev が dev）。
+        どれも OS に選ばせた高位ポート。既定のポートも default_ports で高位へ差し替えるので、
+        .env を読む処理が壊れても実ポートへは行かない。
+
     .OUTPUTS
         PSCustomObject（Dir, RepoRoot, Ports, OverridesPath）
     #>
     param(
         [string[]]$V2EnvLines = @(),
-        [switch]$OmitC2DevEnv
+        [switch]$OmitC2DevEnv,
+        [switch]$PortsInEnvFiles
     )
 
     $sandbox = New-TestSandbox
@@ -55,10 +61,25 @@ function New-StartFixture {
         V2       = Get-FreeTcpPort
         Irodori  = Get-FreeTcpPort
     }
+    $overridePorts = $ports.Clone()
+    $defaultPorts = @{}
+    if ($PortsInEnvFiles) {
+        $defaultPorts = @{ C2Prod = Get-FreeTcpPort; C2Dev = Get-FreeTcpPort; V2 = Get-FreeTcpPort }
+        $c2Dir = Join-Path $repoRoot "aibyss-coral-chronicle"
+        Add-Content -LiteralPath (Join-Path $c2Dir ".env") -Value "C2_API_PORT=$($ports.C2Prod)" -Encoding UTF8
+        if (-not $OmitC2DevEnv) {
+            Add-Content -LiteralPath (Join-Path $c2Dir ".env.dev") -Value "C2_API_PORT=$($ports.C2Dev)" -Encoding UTF8
+        }
+        Add-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_PORT=$($ports.V2)" -Encoding UTF8
+        foreach ($name in @("C2Prod", "C2Dev", "V2")) {
+            $overridePorts.Remove($name)
+        }
+    }
     $overridesPath = Join-Path $sandbox "overrides.json"
     @{
         repo_root          = $repoRoot
-        ports              = $ports
+        ports              = $overridePorts
+        default_ports      = $defaultPorts
         wait_sec           = @{ Voicevox = 1; Irodori = 1; C2 = 1; V2 = 1 }
         lan_addresses      = @("127.0.0.2")
         connect_timeout_ms = 500
@@ -398,6 +419,48 @@ Invoke-TestCase "irodori-is-not-compared" {
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Irodori")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-NotMatch $run.Text '\[FAIL\]'
+}
+
+Invoke-TestCase "ports-from-the-env-files-are-used-by-start-and-status" {
+    # ポートが Windows の除外レンジに入ったときなど、README のとおりに .env で変えられること。
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "\[3/4\] C2 \(dev, port $($fixture.Ports.C2Dev)\)"
+    Assert-Match $run.Text "\[4/4\] V2 \(dev, port $($fixture.Ports.V2)\)"
+    Assert-Match $run.Text '起動完了'
+
+    $scenario = New-FakeToolScenario -Directory $fixture.Dir -Rules @{ docker = @(@{ match = "."; exit = 1 }) }
+    $status = Invoke-ChildScript -ScriptPath (Join-Path $script:ScriptsDir "status.ps1") -Environment (Get-FakeToolEnvironment -Scenario $scenario) -Arguments @("-OverridesPath", $fixture.OverridesPath)
+    $text = "$($status.StdOut)`n$($status.StdErr)"
+    Assert-Match $text "C2 \(dev\)\s+port $($fixture.Ports.C2Dev)\s*: 正常"
+    Assert-Match $text "V2 HUD\s+port $($fixture.Ports.V2)\s*: 正常"
+}
+
+Invoke-TestCase "prod-reads-the-ports-of-prod" {
+    $fixture = New-StartFixture -PortsInEnvFiles
+    # dev だけ V2 のポートを変える。prod は .env.dev を読まない。
+    $devPort = Get-FreeTcpPort
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env.dev") -Value "V2_HUD_PORT=$devPort" -Encoding UTF8
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    $prod = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $prod.ExitCode $prod.Text
+    Assert-Match $prod.Text "\[3/4\] C2 \(prod, port $($fixture.Ports.C2Prod)\)"
+    Assert-Match $prod.Text "\[4/4\] V2 \(prod, port $($fixture.Ports.V2)\)"
+
+    $dev = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Match $dev.Text "\[4/4\] V2 \(dev, port $devPort\)"
+}
+
+Invoke-TestCase "unreadable-port-is-listed-before-anything-starts" {
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_PORT=not-a-port" -Encoding UTF8
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: V2_HUD_PORT の値 ''not-a-port'' をポート番号として読めません'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "docker へ進まない"
 }
 
 Invoke-TestCase "voicevox-version-mismatch-is-listed" {

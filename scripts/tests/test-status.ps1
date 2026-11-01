@@ -101,13 +101,16 @@ function Invoke-StatusScript {
     .PARAMETER Ports
         ポートの差し替え。
 
+    .PARAMETER DefaultPorts
+        既定のポートの差し替え（.env に書かれていないときに使う）。
+
     .PARAMETER V2EnvLines
         V2 の .env に足す行。
 
     .OUTPUTS
         PSCustomObject（ExitCode, Text, Scenario）
     #>
-    param([hashtable[]]$DockerRules, [hashtable]$Ports, [string[]]$V2EnvLines = @())
+    param([hashtable[]]$DockerRules, [hashtable]$Ports, [hashtable]$DefaultPorts = @{}, [string[]]$V2EnvLines = @())
 
     $sandbox = New-TestSandbox
     $repoRoot = Join-Path $sandbox "repos"
@@ -122,7 +125,7 @@ function Invoke-StatusScript {
         Add-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
     }
     $overridesPath = Join-Path $sandbox "overrides.json"
-    @{ repo_root = $repoRoot; ports = $Ports; connect_timeout_ms = 300 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    @{ repo_root = $repoRoot; ports = $Ports; default_ports = $DefaultPorts; connect_timeout_ms = 300 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
 
     $scenario = New-FakeToolScenario -Directory $sandbox -Rules @{ docker = $DockerRules }
     $result = Invoke-ChildScript -ScriptPath $script:StatusScript -Environment (Get-FakeToolEnvironment -Scenario $scenario) -Arguments @("-OverridesPath", $overridesPath)
@@ -230,6 +233,17 @@ Invoke-TestCase "status-v2-matching-neither-setting-is-pointed-out" {
     [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:other","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
     $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
     Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:other ※ dev と prod のどちらの設定とも違います'
+}
+
+Invoke-TestCase "status-unreadable-port-is-shown-without-probing" {
+    $ports = New-StatusPorts
+    # 読めない値を既定のポートへ読み替えると、そのポートの別のサービスを V2 と取り違える。
+    # 既定を高位のポートへ差し替えておき、読み替えが起きても実の V2 へは行かないようにする。
+    $defaults = @{ V2 = $ports.V2 }
+    $ports.Remove("V2")
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=not-a-port")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'V2 HUD\s+port \?\s*: 設定が無効 ※ V2_HUD_PORT の値 ''not-a-port'' をポート番号として読めません'
 }
 
 Invoke-TestCase "status-no-obs-with-lan-host-is-pointed-out" {

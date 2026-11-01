@@ -445,6 +445,8 @@ function Get-FakeToolEnvironment {
         # 手元のシェルの設定が判定に混ざらないようにする。
         V2_HUD_HOST        = $null
         REDIS_STREAM_KEY   = $null
+        V2_HUD_PORT        = $null
+        C2_API_PORT        = $null
     }
     foreach ($name in $Extra.Keys) {
         $environment[$name] = $Extra[$name]

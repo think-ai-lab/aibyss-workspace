@@ -8,13 +8,22 @@ function Get-SuiteConfig {
         起動と状態確認で共通に使う設定を返す。
 
     .DESCRIPTION
+        C2 と V2 のポートは、run スクリプトと同じく各サービスの C2_API_PORT, V2_HUD_PORT から読む。
+        WHY: 3200 が Windows の除外レンジに入ったときなどに .env で変えると、サービスは新しいポートで
+        動く。ここだけ固定のままだと、正常なサービスを起動の点検が赤くし、status は「停止」と言う。
+        読めない値は既定のポートへ読み替えず、PortProblems に積む（別のサービスと取り違えないように）。
+        そのポートは $null になる。
+
         OverridesPath に JSON を渡すと、ポートや配置を差し替えられる。
         WHY: 判定の流れをテストするとき、動いている実サービスへ接続しないようにするための口。
         通常の運用では指定しない。読めないキーは例外にする（綴りの誤りで実ポートへ繋がないように）。
 
         JSON のキー:
           repo_root           C2 / V2 / L2 のリポジトリが並ぶディレクトリ
-          ports               Redis, Voicevox, C2Dev, C2Prod, V2, Irodori（必要な分だけ）
+          ports               Redis, Voicevox, C2Dev, C2Prod, V2（dev と prod の両方）, V2Dev, V2Prod, Irodori
+                              （必要な分だけ）。各サービスの設定より優先する
+          default_ports       ports と同じキー。各サービスの設定に値がないときに使う既定を差し替える
+                              （設定から読むテストが、読み取りが壊れても実ポートへ行かないように）
           wait_sec            Voicevox, Irodori, C2, V2（必要な分だけ）
           lan_addresses       LAN 側のアドレスとして試すもの（省略時は NIC から読む）
           connect_timeout_ms  loopback への接続を待つ上限
@@ -29,7 +38,8 @@ function Get-SuiteConfig {
         差し替えの JSON。
 
     .OUTPUTS
-        PSCustomObject
+        PSCustomObject。Ports は Redis, Voicevox, C2Dev, C2Prod, V2Dev, V2Prod, Irodori。
+        PortProblems は読めないポートの設定（Key, Service, Reason）の一覧
     #>
     param(
         [Parameter(Mandatory)][string]$ScriptsDir,
@@ -38,7 +48,8 @@ function Get-SuiteConfig {
 
     $wsDir = Split-Path -Parent $ScriptsDir
     $repoRoot = Split-Path -Parent $wsDir
-    $ports = @{ Redis = 6379; Voicevox = 15021; C2Dev = 8101; C2Prod = 8100; V2 = 3200; Irodori = 18080 }
+    $ports = @{ Redis = 6379; Voicevox = 15021; C2Dev = 8101; C2Prod = 8100; V2Dev = 3200; V2Prod = 3200; Irodori = 18080 }
+    $overriddenPorts = [System.Collections.Generic.HashSet[string]]::new()
     # C2 は sqlite-vec や Embedding Deriver の初期化があり、irodori はモデルの読み込みがあるので長めに待つ。
     $waitSec = @{ Voicevox = 60; Irodori = 180; C2 = 90; V2 = 60 }
     $lanAddresses = $null
@@ -55,12 +66,18 @@ function Get-SuiteConfig {
                 "connect_timeout_ms" { $connectTimeoutMs = [int]$overrides[$key] }
                 "lan_timeout_ms"     { $lanTimeoutMs = [int]$overrides[$key] }
                 "pwsh_command"       { $pwshCommand = [string]$overrides[$key] }
-                "ports" {
+                { $_ -in @("ports", "default_ports") } {
                     foreach ($name in $overrides[$key].Keys) {
-                        if (-not $ports.ContainsKey($name)) {
-                            throw "overrides の ports に知らないキーがあります: $name"
+                        # V2 は dev と prod の両方をまとめて差し替える略記。
+                        foreach ($target in $(if ($name -eq "V2") { @("V2Dev", "V2Prod") } else { @($name) })) {
+                            if (-not $ports.ContainsKey($target)) {
+                                throw "overrides の $key に知らないキーがあります: $name"
+                            }
+                            $ports[$target] = [int]$overrides[$key][$name]
+                            if ($key -eq "ports") {
+                                [void]$overriddenPorts.Add($target)
+                            }
                         }
-                        $ports[$name] = [int]$overrides[$key][$name]
                     }
                 }
                 "wait_sec" {
@@ -76,13 +93,44 @@ function Get-SuiteConfig {
         }
     }
 
+    $c2Dir = Join-Path $repoRoot "aibyss-coral-chronicle"
+    $v2Dir = Join-Path $repoRoot "aibyss-nautilus-v2"
+
+    $portProblems = [System.Collections.Generic.List[pscustomobject]]::new()
+    $portSettings = @(
+        @{ Key = "C2Dev"; Service = "C2"; Dir = $c2Dir; Mode = "dev"; Name = "C2_API_PORT" },
+        @{ Key = "C2Prod"; Service = "C2"; Dir = $c2Dir; Mode = "prod"; Name = "C2_API_PORT" },
+        @{ Key = "V2Dev"; Service = "V2"; Dir = $v2Dir; Mode = "dev"; Name = "V2_HUD_PORT" },
+        @{ Key = "V2Prod"; Service = "V2"; Dir = $v2Dir; Mode = "prod"; Name = "V2_HUD_PORT" }
+    )
+    foreach ($setting in $portSettings) {
+        if ($overriddenPorts.Contains($setting.Key)) {
+            continue
+        }
+        $text = Get-ServiceEnvValue -ServiceDir $setting.Dir -Mode $setting.Mode -Name $setting.Name
+        # 空は未指定と同じ（C2 の run スクリプトも空なら既定のポートで起動する）。
+        if (-not $text -or -not $text.Trim()) {
+            continue
+        }
+        $port = ConvertTo-PortNumber -Text $text
+        $ports[$setting.Key] = $port
+        if ($null -eq $port) {
+            $portProblems.Add([pscustomobject]@{
+                Key     = $setting.Key
+                Service = $setting.Service
+                Reason  = "$($setting.Name) の値 '$($text.Trim())' をポート番号として読めません ($($setting.Mode) の設定。1 から 65535 の整数を書いてください)"
+            })
+        }
+    }
+
     return [pscustomobject]@{
         WsDir             = $wsDir
         RepoRoot          = $repoRoot
-        C2Dir             = Join-Path $repoRoot "aibyss-coral-chronicle"
-        V2Dir             = Join-Path $repoRoot "aibyss-nautilus-v2"
+        C2Dir             = $c2Dir
+        V2Dir             = $v2Dir
         L2Dir             = Join-Path $repoRoot "aibyss-lab-lounge"
         Ports             = $ports
+        PortProblems      = $portProblems.ToArray()
         WaitSec           = $waitSec
         LanAddresses      = $lanAddresses
         ConnectTimeoutMs  = $connectTimeoutMs
@@ -95,6 +143,27 @@ function Get-SuiteConfig {
         VoicevoxVersion   = "0.26.0"
         Streams           = @("aibyss:events", "aibyss:events-dev")
     }
+}
+
+function ConvertTo-PortNumber {
+    <#
+    .SYNOPSIS
+        文字列をポート番号へ読み替える。
+
+    .PARAMETER Text
+        読み替える文字列。
+
+    .OUTPUTS
+        int。ポート番号として読めなければ $null
+    #>
+    param([AllowEmptyString()][string]$Text = "")
+
+    $number = 0
+    $trimmed = $Text.Trim()
+    if ($trimmed -match '^\d+$' -and [int]::TryParse($trimmed, [ref]$number) -and $number -ge 1 -and $number -le 65535) {
+        return $number
+    }
+    return $null
 }
 
 function Get-DotEnvValue {
@@ -241,6 +310,40 @@ function Get-V2HudHost {
         return $value.Trim()
     }
     return ""
+}
+
+function Get-V2Endpoint {
+    <#
+    .SYNOPSIS
+        そのモードの V2 へ繋ぐときの接続先を返す。
+
+    .DESCRIPTION
+        起動、状態、スモークが同じ値を見るための入口。V2 のアドレスとポートはモードごとに違うことがある。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Mode
+        dev または prod。
+
+    .OUTPUTS
+        PSCustomObject（Mode, HudHost, Address, Port, Url）。ポートの設定が読めなければ Port と Url は $null
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [ValidateSet("dev", "prod")][string]$Mode = "dev"
+    )
+
+    $hudHost = Get-V2HudHost -V2Dir $Config.V2Dir -Mode $Mode
+    $address = Get-V2ProbeAddress -HudHost $hudHost
+    $port = if ($Mode -eq "dev") { $Config.Ports.V2Dev } else { $Config.Ports.V2Prod }
+    return [pscustomobject]@{
+        Mode    = $Mode
+        HudHost = $hudHost
+        Address = $address
+        Port    = $port
+        Url     = if ($null -ne $port) { "http://${address}:$port" } else { $null }
+    }
 }
 
 function Get-V2ProbeAddress {

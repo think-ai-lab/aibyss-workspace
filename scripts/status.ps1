@@ -30,7 +30,7 @@ function Write-StatusLine {
         サービス名。
 
     .PARAMETER Port
-        ポート。
+        ポート（設定が読めないときは ?）。
 
     .PARAMETER Text
         状態の説明。
@@ -38,7 +38,7 @@ function Write-StatusLine {
     .PARAMETER Color
         状態の色。
     #>
-    param([string]$Name, [int]$Port, [string]$Text, [string]$Color)
+    param([string]$Name, $Port, [string]$Text, [string]$Color)
     Write-Host ("  {0,-18} port {1,-5} : " -f $Name, $Port) -NoNewline
     Write-Host $Text -ForegroundColor $Color
 }
@@ -119,6 +119,32 @@ function Show-HealthService {
     return $health
 }
 
+function Show-PortProblem {
+    <#
+    .SYNOPSIS
+        読めないポートの設定があれば、そのサービスの行に理由を表示する。
+
+    .DESCRIPTION
+        WHY: 読めない値を既定のポートへ読み替えると、そのポートの別のサービスを取り違える。接続は試さない。
+
+    .PARAMETER Name
+        サービス名。
+
+    .PARAMETER Key
+        Get-SuiteConfig の Ports のキー。
+
+    .OUTPUTS
+        bool（問題があって表示したら $true）
+    #>
+    param([string]$Name, [string]$Key)
+    $problems = @($cfg.PortProblems | Where-Object { $_.Key -eq $Key })
+    if ($problems.Count -eq 0) {
+        return $false
+    }
+    Write-StatusLine -Name $Name -Port "?" -Text "設定が無効 ※ $($problems[0].Reason)" -Color Red
+    return $true
+}
+
 Write-Host ""
 Write-Host "════════════════════════════════════════════════════════════" -ForegroundColor Cyan
 Write-Host " A.I.byss Suite 状態" -ForegroundColor Cyan
@@ -131,16 +157,24 @@ Show-VoicevoxService -Port $cfg.Ports.Voicevox
 # irodori-TTS サイドカーは opt-in 起動。未起動なら「停止」表示。
 [void](Show-HealthService -Name "irodori-TTS" -Port $cfg.Ports.Irodori)
 
-[void](Show-HealthService -Name "C2 (prod)" -Port $cfg.Ports.C2Prod -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "prod"))
-[void](Show-HealthService -Name "C2 (dev)" -Port $cfg.Ports.C2Dev -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "dev"))
+if (-not (Show-PortProblem -Name "C2 (prod)" -Key "C2Prod")) {
+    [void](Show-HealthService -Name "C2 (prod)" -Port $cfg.Ports.C2Prod -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "prod"))
+}
+if (-not (Show-PortProblem -Name "C2 (dev)" -Key "C2Dev")) {
+    [void](Show-HealthService -Name "C2 (dev)" -Port $cfg.Ports.C2Dev -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "dev"))
+}
 
 # WHY: 特定の NIC だけで待ち受けているときは 127.0.0.1 では届かない。指定があればそこを見る。
-$v2HudHost = Get-V2HudHost -V2Dir $cfg.V2Dir -Mode "dev"
+$v2Endpoint = Get-V2Endpoint -Config $cfg -Mode "dev"
+$v2HudHost = $v2Endpoint.HudHost
 $v2Streams = @{
     dev  = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "dev"
     prod = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "prod"
 }
-$v2Health = Show-HealthService -Name "V2 HUD" -Port $cfg.Ports.V2 -Address (Get-V2ProbeAddress -HudHost $v2HudHost) -ModeStreams $v2Streams
+$v2Health = $null
+if (-not (Show-PortProblem -Name "V2 HUD" -Key "V2Dev")) {
+    $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
+}
 
 # WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。
 #      接続元のアドレスは V2 も返さない（認証なしで LAN に出ているため）ので、数だけを出す。
