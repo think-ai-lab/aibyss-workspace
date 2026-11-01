@@ -163,7 +163,7 @@ if ($Irodori) {
 
 Write-Host "[3/4] C2 ($Mode, port $C2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $c2ScriptPath = Join-Path $cfg.C2Dir "scripts\$RunScript"
-$c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures `
+$c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode $Mode) `
     -RequiredPaths @($c2ScriptPath, (Join-Path $cfg.C2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.C2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
     -StartAction { Start-ServiceWindow -WindowTitle "aibyss-c2-$Mode" -ScriptPath $c2ScriptPath }
 if ($c2Step.Outcome -in @("running", "started")) {
@@ -174,7 +174,7 @@ if ($c2Step.Outcome -in @("running", "started")) {
 
 Write-Host "[4/4] V2 ($Mode, port $V2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $v2ScriptPath = Join-Path $cfg.V2Dir "scripts\$RunScript"
-$v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures `
+$v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) `
     -RequiredPaths @($v2ScriptPath, (Join-Path $cfg.V2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.V2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
     -StartAction { Start-ServiceWindow -WindowTitle "aibyss-v2-$Mode" -ScriptPath $v2ScriptPath }
 

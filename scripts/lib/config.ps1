@@ -149,13 +149,78 @@ function Get-DotEnvValue {
     return $found
 }
 
+function Get-ServiceEnvValue {
+    <#
+    .SYNOPSIS
+        サービスがそのモードで使う環境変数の値を、起動せずに読む。
+
+    .DESCRIPTION
+        C2 と V2 の run スクリプトと同じ優先順で読む。プロセスの環境変数より .env が勝ち、
+        dev は .env.dev が最後に勝つ（prod は .env.dev を読まない）。
+        WHY: 窓の中のサービスが実際に使う値と同じものを見ないと、動いているサービスとの比較が嘘になる。
+
+    .PARAMETER ServiceDir
+        サービスのリポジトリの場所。
+
+    .PARAMETER Mode
+        dev または prod。
+
+    .PARAMETER Name
+        読む環境変数の名前。
+
+    .OUTPUTS
+        値（空なら空文字）。どこにもなければ $null
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ServiceDir,
+        [ValidateSet("dev", "prod")][string]$Mode = "dev",
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    $files = if ($Mode -eq "dev") { @(".env", ".env.dev") } else { @(".env") }
+    foreach ($file in $files) {
+        $fromFile = Get-DotEnvValue -Path (Join-Path $ServiceDir $file) -Name $Name
+        if ($null -ne $fromFile) {
+            $value = $fromFile
+        }
+    }
+    return $value
+}
+
+function Get-ServiceStreamKey {
+    <#
+    .SYNOPSIS
+        サービスがそのモードで読むはずのストリームの名前を返す。
+
+    .DESCRIPTION
+        なければ aibyss:events（C2 と V2 の既定と同じ）。
+
+    .PARAMETER ServiceDir
+        サービスのリポジトリの場所。
+
+    .PARAMETER Mode
+        dev または prod。
+
+    .OUTPUTS
+        string
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ServiceDir,
+        [ValidateSet("dev", "prod")][string]$Mode = "dev"
+    )
+
+    $value = Get-ServiceEnvValue -ServiceDir $ServiceDir -Mode $Mode -Name "REDIS_STREAM_KEY"
+    if ($value -and $value.Trim()) {
+        return $value.Trim()
+    }
+    return "aibyss:events"
+}
+
 function Get-V2HudHost {
     <#
     .SYNOPSIS
         V2 が待ち受けるアドレスの指定（V2_HUD_HOST）を返す。
-
-    .DESCRIPTION
-        V2 の run スクリプトと同じ優先順で読む。プロセスの環境変数より .env が勝ち、dev は .env.dev が最後に勝つ。
 
     .PARAMETER V2Dir
         V2 のリポジトリの場所。
@@ -171,14 +236,7 @@ function Get-V2HudHost {
         [ValidateSet("dev", "prod")][string]$Mode = "dev"
     )
 
-    $value = $env:V2_HUD_HOST
-    $files = if ($Mode -eq "dev") { @(".env", ".env.dev") } else { @(".env") }
-    foreach ($file in $files) {
-        $fromFile = Get-DotEnvValue -Path (Join-Path $V2Dir $file) -Name "V2_HUD_HOST"
-        if ($null -ne $fromFile) {
-            $value = $fromFile
-        }
-    }
+    $value = Get-ServiceEnvValue -ServiceDir $V2Dir -Mode $Mode -Name "V2_HUD_HOST"
     if ($value) {
         return $value.Trim()
     }

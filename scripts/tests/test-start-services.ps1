@@ -14,7 +14,7 @@ function New-StartFixture {
         偽のリポジトリの配置とポートの差し替えを作る。
 
     .PARAMETER V2EnvLines
-        V2 の .env に書く行。
+        V2 の .env に足す行。
 
     .PARAMETER OmitC2DevEnv
         C2 の .env.dev を置かない。
@@ -36,15 +36,15 @@ function New-StartFixture {
         foreach ($name in @("run_dev.ps1", "run_prod.ps1", "run_irodori_sidecar.ps1")) {
             Set-Content -LiteralPath (Join-Path $scripts $name) -Value "exit 99" -Encoding UTF8
         }
-        foreach ($name in @(".env", ".env.dev")) {
-            Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot $repo) $name) -Value "# fixture" -Encoding UTF8
-        }
+        # 実物と同じく、.env は本番、.env.dev は dev のストリームを読む。
+        Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot $repo) ".env") -Value "REDIS_STREAM_KEY=aibyss:events" -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot $repo) ".env.dev") -Value "REDIS_STREAM_KEY=aibyss:events-dev" -Encoding UTF8
     }
     if ($OmitC2DevEnv) {
         Remove-Item -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-coral-chronicle") ".env.dev")
     }
     if ($V2EnvLines.Count -gt 0) {
-        Set-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env") -Value $V2EnvLines -Encoding UTF8
+        Add-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env") -Value $V2EnvLines -Encoding UTF8
     }
 
     $ports = @{
@@ -104,6 +104,9 @@ function Start-HealthyServices {
     .PARAMETER C2Port
         C2 のポート（既定は dev）。
 
+    .PARAMETER Stream
+        C2 と V2 が読んでいるストリーム（既定は dev）。
+
     .PARAMETER SkipC2
         C2 を立てない。
 
@@ -113,7 +116,7 @@ function Start-HealthyServices {
     .PARAMETER SkipVoicevox
         VOICEVOX を立てない。
     #>
-    param($Fixture, [int]$C2Port = 0, [switch]$SkipC2, [switch]$SkipV2, [switch]$SkipVoicevox)
+    param($Fixture, [int]$C2Port = 0, [string]$Stream = "aibyss:events-dev", [switch]$SkipC2, [switch]$SkipV2, [switch]$SkipVoicevox)
 
     [void](Start-FakeTcpListener -Port $Fixture.Ports.Redis)
     if (-not $SkipVoicevox) {
@@ -121,10 +124,10 @@ function Start-HealthyServices {
     }
     if (-not $SkipC2) {
         $port = if ($C2Port) { $C2Port } else { $Fixture.Ports.C2Dev }
-        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.0}' } })
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = "{`"status`":`"ok`",`"stream`":`"$Stream`",`"last_read_age_sec`":1.0}" } })
     }
     if (-not $SkipV2) {
-        [void](Start-FakeHttpServer -Port $Fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+        [void](Start-FakeHttpServer -Port $Fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = "{`"status`":`"ok`",`"stream`":`"$Stream`",`"ws_clients`":{`"total`":0,`"loopback`":0,`"lan`":0}}" } })
     }
 }
 
@@ -270,7 +273,7 @@ Invoke-TestCase "all-healthy-exits-0-without-opening-windows" {
 Invoke-TestCase "c2-503-is-listed-and-does-not-open-a-window" {
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture -SkipC2
-    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stopped","last_read_age_sec":null}' } })
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events-dev","reason":"consumer_stopped","last_read_age_sec":null}' } })
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Match $run.Text '\[FAIL\] C2:'
@@ -283,8 +286,8 @@ Invoke-TestCase "v2-503-and-c2-503-are-both-listed" {
     # 全失敗を集計する。最初の失敗で止まらない。
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture -SkipC2 -SkipV2
-    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stale","last_read_age_sec":20.5}' } })
-    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events-dev","reason":"consumer_stale","last_read_age_sec":20.5}' } })
+    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events-dev","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
     Assert-Equal 1 $run.ExitCode
     Assert-Match $run.Text '\[FAIL\] C2:'
@@ -313,10 +316,88 @@ Invoke-TestCase "missing-env-file-lists-c2-without-opening-a-window" {
 
 Invoke-TestCase "prod-mode-looks-at-the-prod-c2" {
     $fixture = New-StartFixture
-    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text "\[3/4\] C2 \(prod, port $($fixture.Ports.C2Prod)\)"
+}
+
+Invoke-TestCase "prod-with-a-dev-v2-is-listed-and-does-not-claim-a-start" {
+    # dev で確かめた後、V2 を止めずに prod を起動したとき。ポートが同じなので /health の 200 だけでは見分けられない。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text "\[FAIL\] V2: port $($fixture.Ports.V2) は aibyss:events-dev を読んでいます \(期待: aibyss:events\)"
+    Assert-Match $run.Text '別のモードで動いています'
+    Assert-Match $run.Text 'aibyss stop で止めてから流し直してください'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-NotMatch $run.Text "スキップ \(port $($fixture.Ports.V2)\)" "V2 をスキップしない"
+    Assert-NotMatch $run.Text 'V2 起動確認' "窓を開かない"
+}
+
+Invoke-TestCase "dev-with-a-prod-v2-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: .*aibyss:events を読んでいます \(期待: aibyss:events-dev\)'
+    Assert-NotMatch $run.Text '起動完了'
+}
+
+Invoke-TestCase "dev-with-a-dev-v2-is-skipped" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
+    Assert-Match $run.Text '起動完了 \(dev モード\)'
+}
+
+Invoke-TestCase "prod-with-a-prod-v2-is-skipped" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '起動完了 \(prod モード\)'
+}
+
+Invoke-TestCase "v2-without-a-stream-is-an-old-process" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: .*古いプロセス'
+    Assert-NotMatch $run.Text '起動完了'
+}
+
+Invoke-TestCase "c2-is-compared-too" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipC2
+    [void](Start-FakeHttpServer -Port $fixture.Ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","last_read_age_sec":1.0}' } })
+    $other = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $other.ExitCode $other.Text
+    Assert-Match $other.Text '\[FAIL\] C2: .*aibyss:events を読んでいます \(期待: aibyss:events-dev\)'
+
+    $old = New-StartFixture
+    Start-HealthyServices -Fixture $old -SkipC2
+    [void](Start-FakeHttpServer -Port $old.Ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.0}' } })
+    $oldRun = Invoke-StartServices -Fixture $old -DockerRules (Get-HealthyDockerRule -Fixture $old)
+    Assert-Equal 1 $oldRun.ExitCode $oldRun.Text
+    Assert-Match $oldRun.Text '\[FAIL\] C2: .*古いプロセス'
+}
+
+Invoke-TestCase "irodori-is-not-compared" {
+    # irodori はイベントを読まないので、/health に stream がない。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    [void](Start-FakeHttpServer -Port $fixture.Ports.Irodori -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Irodori")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-NotMatch $run.Text '\[FAIL\]'
 }
 
 Invoke-TestCase "voicevox-version-mismatch-is-listed" {
@@ -398,7 +479,7 @@ Invoke-TestCase "v2-on-lan-fails-only-when-host-is-unspecified" {
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-Match $run.Text '\[FAIL\] V2'
 
-    Set-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_HOST=0.0.0.0" -Encoding UTF8
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_HOST=0.0.0.0" -Encoding UTF8
     $allowed = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 0 $allowed.ExitCode $allowed.Text
     Assert-Match $allowed.Text 'V2_HUD_HOST'
@@ -416,7 +497,7 @@ Invoke-TestCase "v2-lan-clients-zero-is-a-yellow-note-not-a-failure" {
 Invoke-TestCase "v2-on-a-specific-nic-is-probed-there" {
     $fixture = New-StartFixture -V2EnvLines @("V2_HUD_HOST=127.0.0.2")
     Start-HealthyServices -Fixture $fixture -SkipV2
-    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":1,"loopback":0,"lan":1}}' } })
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":1,"loopback":0,"lan":1}}' } })
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-NotMatch $run.Text 'LAN からの接続がまだありません'

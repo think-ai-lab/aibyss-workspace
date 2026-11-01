@@ -136,6 +136,50 @@ Invoke-TestCase "v2-hud-host-follows-the-run-script-order" {
     }
 }
 
+Invoke-TestCase "service-env-value-follows-the-run-script-order" {
+    $sandbox = New-TestSandbox
+    $name = "AIBYSS_TEST_SERVICE_VALUE"
+    try {
+        $env:AIBYSS_TEST_SERVICE_VALUE = $null
+        Assert-Equal $null (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "dev" -Name $name) "どこにもなければ null"
+
+        $env:AIBYSS_TEST_SERVICE_VALUE = "from-process"
+        Assert-Equal "from-process" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "dev" -Name $name)
+        Assert-Equal "from-process" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "prod" -Name $name)
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env") -Value "$name=from-env" -Encoding UTF8
+        Assert-Equal "from-env" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "dev" -Name $name) ".env がプロセスの環境に勝つ"
+        Assert-Equal "from-env" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "prod" -Name $name)
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env.dev") -Value "$name=from-env-dev" -Encoding UTF8
+        Assert-Equal "from-env-dev" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "dev" -Name $name) ".env.dev が最後に勝つ"
+        Assert-Equal "from-env" (Get-ServiceEnvValue -ServiceDir $sandbox -Mode "prod" -Name $name) "prod は .env.dev を読まない"
+    } finally {
+        $env:AIBYSS_TEST_SERVICE_VALUE = $null
+    }
+}
+
+Invoke-TestCase "service-stream-key-defaults-like-the-services" {
+    $sandbox = New-TestSandbox
+    $saved = $env:REDIS_STREAM_KEY
+    try {
+        $env:REDIS_STREAM_KEY = $null
+        # C2 と V2 は、REDIS_STREAM_KEY がなければ本番のストリームを読む。
+        Assert-Equal "aibyss:events" (Get-ServiceStreamKey -ServiceDir $sandbox -Mode "dev")
+        Assert-Equal "aibyss:events" (Get-ServiceStreamKey -ServiceDir $sandbox -Mode "prod")
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env") -Value "REDIS_STREAM_KEY=aibyss:events" -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path $sandbox ".env.dev") -Value "REDIS_STREAM_KEY=aibyss:events-dev" -Encoding UTF8
+        Assert-Equal "aibyss:events-dev" (Get-ServiceStreamKey -ServiceDir $sandbox -Mode "dev")
+        Assert-Equal "aibyss:events" (Get-ServiceStreamKey -ServiceDir $sandbox -Mode "prod")
+
+        Set-Content -LiteralPath (Join-Path $sandbox ".env.dev") -Value "REDIS_STREAM_KEY=" -Encoding UTF8
+        Assert-Equal "aibyss:events" (Get-ServiceStreamKey -ServiceDir $sandbox -Mode "dev") "空はなしと同じ"
+    } finally {
+        $env:REDIS_STREAM_KEY = $saved
+    }
+}
+
 Invoke-TestCase "v2-probe-address-uses-loopback-unless-a-specific-nic" {
     Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "")
     Assert-Equal "127.0.0.1" (Get-V2ProbeAddress -HudHost "0.0.0.0")

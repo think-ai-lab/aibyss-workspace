@@ -1,11 +1,12 @@
 # ──────────────────────────────────────────────────────────────
 # HTTP の /health と /version を読む部品
 # ──────────────────────────────────────────────────────────────
-# /health の契約:
-#   C2: 200 {"status":"ok","last_read_age_sec":n} / 200 {"status":"disabled"}
-#       503 {"status":"degraded","reason":"consumer_stopped|consumer_stale","last_read_age_sec":n|null}
-#   V2: 200 {"status":"ok","ws_clients":{...}} / 200 {"status":"disabled","ws_clients":{...}}
-#       503 {"status":"degraded","redis":{"sub":bool,"pub":bool},"consumer":"running|stopped","ws_clients":{...}}
+# /health の契約（stream はそのプロセスが読むストリームの名前で、秘匿値ではない）:
+#   C2: 200 {"status":"ok","stream":s,"last_read_age_sec":n} / 200 {"status":"disabled","stream":s}
+#       503 {"status":"degraded","stream":s,"reason":"consumer_stopped|consumer_stale|append_failing","last_read_age_sec":n|null}
+#   V2: 200 {"status":"ok","stream":s,"ws_clients":{...}} / 200 {"status":"disabled","stream":s,"ws_clients":{...}}
+#       503 {"status":"degraded","stream":s,"redis":{"sub":bool,"pub":bool},"consumer":"running|stale|stopped","ws_clients":{...}}
+#   ws_clients は {"total":n,"loopback":a,"lan":b}。接続元のアドレスは返さない。
 
 function Get-JsonProperty {
     <#
@@ -173,7 +174,7 @@ function Format-HealthDetail {
 
     $parts = [System.Collections.Generic.List[string]]::new()
     $parts.Add("HTTP $($Health.StatusCode)")
-    foreach ($name in @("status", "reason", "last_read_age_sec", "consumer")) {
+    foreach ($name in @("status", "stream", "reason", "last_read_age_sec", "consumer")) {
         $value = Get-JsonProperty -Object $Health.Body -Name $name
         if ($null -ne $value) {
             $parts.Add("$name=$value")
@@ -187,6 +188,123 @@ function Format-HealthDetail {
         }
     }
     return ($parts -join " ")
+}
+
+function Get-HealthStreamProblem {
+    <#
+    .SYNOPSIS
+        /health の stream が期待どおりかを確かめ、違えば説明を返す。
+
+    .DESCRIPTION
+        WHY: V2 は dev と prod で同じポートを使うので、200 だけを見ると dev の V2 を残したまま prod を
+        起動しても「起動完了」になり、本番の字幕と bubble が出ない。stream のない ok は、この項目を
+        足す前の古いプロセスで、どのストリームを読んでいるかが分からないので問題として扱う。
+        503 などの stream のない応答は、それぞれの状態の説明に任せる。
+
+    .PARAMETER Health
+        Get-ServiceHealth の結果。
+
+    .PARAMETER ExpectedStream
+        読んでいるはずのストリーム。
+
+    .PARAMETER Port
+        サービスのポート（説明に入れる）。
+
+    .OUTPUTS
+        説明の文字列。問題がなければ $null
+    #>
+    param(
+        [Parameter(Mandatory)]$Health,
+        [Parameter(Mandatory)][string]$ExpectedStream,
+        [Parameter(Mandatory)][int]$Port
+    )
+
+    $stream = Get-JsonProperty -Object $Health.Body -Name "stream"
+    if ($stream) {
+        # Redis のキーは大文字と小文字を区別するので、比較もそれに合わせる。
+        if ("$stream" -cne $ExpectedStream) {
+            return "port $Port は $stream を読んでいます (期待: $ExpectedStream)。別のモードで動いています"
+        }
+        return $null
+    }
+    if ($Health.State -eq "ok") {
+        return "port $Port の /health に stream がありません。古いプロセスが動いています"
+    }
+    return $null
+}
+
+function Format-HealthStatusLine {
+    <#
+    .SYNOPSIS
+        /health の結果を、status の 1 行の文面と色へ読み替える。
+
+    .DESCRIPTION
+        ExpectedStream も ModeStreams も渡さないサービス（irodori）は、stream を比べない。
+
+    .PARAMETER Health
+        Get-ServiceHealth の結果。
+
+    .PARAMETER Port
+        サービスのポート。
+
+    .PARAMETER ExpectedStream
+        モードごとにポートが分かれているサービス（C2）が読むはずのストリーム。違えば赤。
+
+    .PARAMETER ModeStreams
+        dev と prod で同じポートを使えるサービス（V2）の、モードごとのストリーム（@{ dev = ...; prod = ... }）。
+        どちらの設定と一致するかを添え、どちらとも違えば黄色。
+
+    .OUTPUTS
+        PSCustomObject（Text, Color）
+    #>
+    param(
+        [Parameter(Mandatory)]$Health,
+        [Parameter(Mandatory)][int]$Port,
+        [string]$ExpectedStream = "",
+        [hashtable]$ModeStreams = @{}
+    )
+
+    $stream = Get-JsonProperty -Object $Health.Body -Name "stream"
+
+    # V2 はどちらのモードでも動けるので、問題にするのは stream がないとき（古いプロセス）だけ。
+    # stream がなければ、比べる先のどちらを渡しても説明は同じになる。
+    $compareWith = if ($ExpectedStream) { $ExpectedStream } elseif ($ModeStreams.Count -gt 0 -and -not $stream) { $ModeStreams["dev"] }
+    if ($compareWith) {
+        $problem = Get-HealthStreamProblem -Health $Health -ExpectedStream $compareWith -Port $Port
+        if ($problem) {
+            return [pscustomobject]@{ Text = "異常 ※ $problem"; Color = "Red" }
+        }
+    }
+
+    switch ($Health.State) {
+        "ok" {
+            $text = "正常"
+            $color = "Green"
+            $age = Get-JsonProperty -Object $Health.Body -Name "last_read_age_sec"
+            if ($null -ne $age) {
+                $text += " (最後の読み取り $age 秒前)"
+            }
+            if ($stream) {
+                $text += " stream=$stream"
+            }
+            if ($ModeStreams.Count -gt 0) {
+                $matched = @(@("dev", "prod") | Where-Object { $ModeStreams[$_] -ceq "$stream" })
+                if ($matched.Count -gt 0) {
+                    $text += " ($($matched -join ' と ') の設定と一致)"
+                } else {
+                    $text += " ※ dev と prod のどちらの設定とも違います"
+                    $color = "Yellow"
+                }
+            }
+            return [pscustomobject]@{ Text = $text; Color = $color }
+        }
+        "disabled" {
+            return [pscustomobject]@{ Text = "無効 ※ REDIS_URL が空で、イベントを受け取っていません"; Color = "Yellow" }
+        }
+        default {
+            return [pscustomobject]@{ Text = "異常 ※ $(Format-HealthDetail -Health $Health)"; Color = "Red" }
+        }
+    }
 }
 
 function Get-WsClientCount {

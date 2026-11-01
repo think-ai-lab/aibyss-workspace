@@ -102,7 +102,7 @@ function Invoke-StatusScript {
         ポートの差し替え。
 
     .PARAMETER V2EnvLines
-        V2 の .env に書く行。
+        V2 の .env に足す行。
 
     .OUTPUTS
         PSCustomObject（ExitCode, Text, Scenario）
@@ -112,9 +112,14 @@ function Invoke-StatusScript {
     $sandbox = New-TestSandbox
     $repoRoot = Join-Path $sandbox "repos"
     $v2Dir = Join-Path $repoRoot "aibyss-nautilus-v2"
-    New-Item -ItemType Directory -Force -Path $v2Dir | Out-Null
+    # 実物と同じく、.env は本番、.env.dev は dev のストリームを読む。
+    foreach ($serviceDir in @($v2Dir, (Join-Path $repoRoot "aibyss-coral-chronicle"))) {
+        New-Item -ItemType Directory -Force -Path $serviceDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $serviceDir ".env") -Value "REDIS_STREAM_KEY=aibyss:events" -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path $serviceDir ".env.dev") -Value "REDIS_STREAM_KEY=aibyss:events-dev" -Encoding UTF8
+    }
     if ($V2EnvLines.Count -gt 0) {
-        Set-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
+        Add-Content -LiteralPath (Join-Path $v2Dir ".env") -Value $V2EnvLines -Encoding UTF8
     }
     $overridesPath = Join-Path $sandbox "overrides.json"
     @{ repo_root = $repoRoot; ports = $Ports; connect_timeout_ms = 300 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overridesPath -Encoding UTF8
@@ -151,16 +156,16 @@ Invoke-TestCase "status-shows-health-clients-and-redis" {
     $ports = New-StatusPorts
     [void](Start-FakeTcpListener -Port $ports.Redis)
     [void](Start-FakeHttpServer -Port $ports.Voicevox -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } })
-    [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.5}' } })
-    [void](Start-FakeHttpServer -Port $ports.C2Prod -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","reason":"consumer_stale","last_read_age_sec":30.5}' } })
-    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":3,"loopback":1,"lan":2}}' } })
+    [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","last_read_age_sec":1.5}' } })
+    [void](Start-FakeHttpServer -Port $ports.C2Prod -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events","reason":"consumer_stale","last_read_age_sec":30.5}' } })
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":3,"loopback":1,"lan":2}}' } })
 
     $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
     Assert-Equal 0 $run.ExitCode $run.Text
-    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 正常 \(最後の読み取り 1\.5 秒前\)'
+    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 正常 \(最後の読み取り 1\.5 秒前\) stream=aibyss:events-dev'
     Assert-Match $run.Text 'C2 \(prod\)\s+port \d+\s*: 異常'
     Assert-Match $run.Text 'consumer_stale'
-    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常'
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:events-dev \(dev の設定と一致\)'
     Assert-Match $run.Text 'OBS などからの接続 : 2 件 \(同じ機械から 1 件\)'
     Assert-Match $run.Text 'VOICEVOX\s+port \d+\s*: 起動 \(0\.26\.0\)'
     Assert-Match $run.Text 'irodori-TTS\s+port \d+\s*: 停止'
@@ -187,7 +192,7 @@ Invoke-TestCase "status-only-runs-allowed-redis-commands" {
 
 Invoke-TestCase "status-v2-degraded-and-stopped-c2" {
     $ports = New-StatusPorts
-    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","redis":{"sub":false,"pub":true},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events-dev","redis":{"sub":false,"pub":true},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
     $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
     Assert-Equal 0 $run.ExitCode
     Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 異常'
@@ -204,9 +209,32 @@ Invoke-TestCase "status-old-process-without-health-is-abnormal" {
     Assert-Match $run.Text 'HTTP 404'
 }
 
+Invoke-TestCase "status-c2-on-the-other-stream-is-abnormal" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.C2Prod -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","last_read_age_sec":1.0}' } })
+    [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":1.0}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Match $run.Text 'C2 \(prod\)\s+port \d+\s*: 異常 ※ port \d+ は aibyss:events-dev を読んでいます \(期待: aibyss:events\)'
+    Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 異常 ※ .*古いプロセス'
+}
+
+Invoke-TestCase "status-v2-says-which-setting-it-matches" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:events \(prod の設定と一致\)'
+}
+
+Invoke-TestCase "status-v2-matching-neither-setting-is-pointed-out" {
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:other","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:other ※ dev と prod のどちらの設定とも違います'
+}
+
 Invoke-TestCase "status-no-obs-with-lan-host-is-pointed-out" {
     $ports = New-StatusPorts
-    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","ws_clients":{"total":1,"loopback":1,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":1,"loopback":1,"lan":0}}' } })
     $withHost = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("V2_HUD_HOST=0.0.0.0")
     Assert-Match $withHost.Text 'OBS などからの接続 : 0 件'
     Assert-Match $withHost.Text 'README の確認手順'

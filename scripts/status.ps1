@@ -3,7 +3,8 @@
 # A.I.byss Suite — サービス状態確認
 # ──────────────────────────────────────────────────────────────
 # 各サービスの稼働状態を表形式で表示する。C2 と V2 は /health で見るので、ポートが開いているだけで
-# 実は記録していない状態も分かる。Redis は版と両ストリームの group の lag を出す。
+# 実は記録していない状態も、別のモードのストリームを読んでいる状態も分かる。
+# Redis は版と両ストリームの group の lag を出す。
 # ──────────────────────────────────────────────────────────────
 
 param(
@@ -98,28 +99,23 @@ function Show-HealthService {
     .PARAMETER Address
         接続先のアドレス。
 
+    .PARAMETER ExpectedStream
+        読んでいるはずのストリーム（Format-HealthStatusLine を参照）。
+
+    .PARAMETER ModeStreams
+        モードごとのストリーム（Format-HealthStatusLine を参照）。
+
     .OUTPUTS
         Get-ServiceHealth の結果。停止していれば $null
     #>
-    param([string]$Name, [int]$Port, [string]$Address = "127.0.0.1")
+    param([string]$Name, [int]$Port, [string]$Address = "127.0.0.1", [string]$ExpectedStream = "", [hashtable]$ModeStreams = @{})
     if (-not (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $cfg.ConnectTimeoutMs)) {
         Write-StatusLine -Name $Name -Port $Port -Text "停止" -Color Gray
         return $null
     }
     $health = Get-ServiceHealth -BaseUrl "http://${Address}:$Port"
-    switch ($health.State) {
-        "ok" {
-            $age = Get-JsonProperty -Object $health.Body -Name "last_read_age_sec"
-            $note = if ($null -ne $age) { " (最後の読み取り $age 秒前)" } else { "" }
-            Write-StatusLine -Name $Name -Port $Port -Text "正常$note" -Color Green
-        }
-        "disabled" {
-            Write-StatusLine -Name $Name -Port $Port -Text "無効 ※ REDIS_URL が空で、イベントを受け取っていません" -Color Yellow
-        }
-        default {
-            Write-StatusLine -Name $Name -Port $Port -Text "異常 ※ $(Format-HealthDetail -Health $health)" -Color Red
-        }
-    }
+    $line = Format-HealthStatusLine -Health $health -Port $Port -ExpectedStream $ExpectedStream -ModeStreams $ModeStreams
+    Write-StatusLine -Name $Name -Port $Port -Text $line.Text -Color $line.Color
     return $health
 }
 
@@ -135,12 +131,16 @@ Show-VoicevoxService -Port $cfg.Ports.Voicevox
 # irodori-TTS サイドカーは opt-in 起動。未起動なら「停止」表示。
 [void](Show-HealthService -Name "irodori-TTS" -Port $cfg.Ports.Irodori)
 
-[void](Show-HealthService -Name "C2 (prod)" -Port $cfg.Ports.C2Prod)
-[void](Show-HealthService -Name "C2 (dev)" -Port $cfg.Ports.C2Dev)
+[void](Show-HealthService -Name "C2 (prod)" -Port $cfg.Ports.C2Prod -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "prod"))
+[void](Show-HealthService -Name "C2 (dev)" -Port $cfg.Ports.C2Dev -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode "dev"))
 
 # WHY: 特定の NIC だけで待ち受けているときは 127.0.0.1 では届かない。指定があればそこを見る。
 $v2HudHost = Get-V2HudHost -V2Dir $cfg.V2Dir -Mode "dev"
-$v2Health = Show-HealthService -Name "V2 HUD" -Port $cfg.Ports.V2 -Address (Get-V2ProbeAddress -HudHost $v2HudHost)
+$v2Streams = @{
+    dev  = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "dev"
+    prod = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "prod"
+}
+$v2Health = Show-HealthService -Name "V2 HUD" -Port $cfg.Ports.V2 -Address (Get-V2ProbeAddress -HudHost $v2HudHost) -ModeStreams $v2Streams
 
 # WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。
 #      接続元のアドレスは V2 も返さない（認証なしで LAN に出ているため）ので、数だけを出す。

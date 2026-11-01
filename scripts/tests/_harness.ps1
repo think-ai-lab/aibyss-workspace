@@ -444,6 +444,7 @@ function Get-FakeToolEnvironment {
         FAKE_TOOL_SCENARIO = $Scenario.ScenarioPath
         # 手元のシェルの設定が判定に混ざらないようにする。
         V2_HUD_HOST        = $null
+        REDIS_STREAM_KEY   = $null
     }
     foreach ($name in $Extra.Keys) {
         $environment[$name] = $Extra[$name]

@@ -25,6 +25,10 @@ function Invoke-HttpServiceStep {
         WHY: C2 は consumer が死んでも listen を続ける。ポートが開いているだけで「動いている」と
         扱うと、歴史書が記録していないのに起動完了と表示してしまう。
 
+        ExpectedStream を渡すと、スキップの前と起動確認の後の両方で /health の stream と比べる。
+        WHY: V2 は dev と prod で同じポートを使う。別のモードの V2 をスキップすると「起動完了」と言ったまま
+        本番の字幕と bubble が出ない。
+
         listen 中で ok でないものは起動しない（ポートが塞がっていて、新しい窓では bind に失敗する）。
 
     .PARAMETER Name
@@ -52,6 +56,9 @@ function Invoke-HttpServiceStep {
     .PARAMETER ConnectTimeoutMs
         ポートの確認で待つ上限。
 
+    .PARAMETER ExpectedStream
+        そのモードで読むはずのストリーム。イベントを読まないサービス（irodori）には渡さない。
+
     .PARAMETER DryRun
         窓を開かず、判定だけを出す。
 
@@ -68,13 +75,20 @@ function Invoke-HttpServiceStep {
         [string[]]$RequiredPaths = @(),
         [int]$WaitSec = 60,
         [int]$ConnectTimeoutMs = 1000,
+        [string]$ExpectedStream = "",
         [switch]$DryRun
     )
 
     $baseUrl = "http://${Address}:$Port"
+    $stopHint = "aibyss stop で止めてから流し直してください"
 
     if (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs) {
         $health = Get-ServiceHealth -BaseUrl $baseUrl
+        $streamProblem = if ($ExpectedStream) { Get-HealthStreamProblem -Health $health -ExpectedStream $ExpectedStream -Port $Port }
+        if ($streamProblem) {
+            Add-Failure -List $Failures -Name $Name -Reason $streamProblem -Detail @($stopHint)
+            return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+        }
         if ($health.State -eq "ok") {
             Write-Host "  /health が 200 のためスキップ (port $Port)" -ForegroundColor Gray
             return [pscustomobject]@{ Outcome = "running"; Health = $health }
@@ -113,6 +127,11 @@ function Invoke-HttpServiceStep {
 
     $health = Wait-ServiceHealth -BaseUrl $baseUrl -TimeoutSec $WaitSec
     if ($health.State -eq "ok") {
+        $streamProblem = if ($ExpectedStream) { Get-HealthStreamProblem -Health $health -ExpectedStream $ExpectedStream -Port $Port }
+        if ($streamProblem) {
+            Add-Failure -List $Failures -Name $Name -Reason $streamProblem -Detail @($stopHint)
+            return [pscustomobject]@{ Outcome = "failed"; Health = $health }
+        }
         Write-Host "  $Name 起動確認 (port $Port, /health 200)" -ForegroundColor Green
         return [pscustomobject]@{ Outcome = "started"; Health = $health }
     }

@@ -92,6 +92,82 @@ Invoke-TestCase "step-disabled-is-a-failure" {
     Assert-Match $failures[0].Reason 'REDIS_URL'
 }
 
+Invoke-TestCase "step-other-stream-is-a-failure-and-does-not-start" {
+    # V2 は dev と prod でポートが同じ。別のモードの V2 をスキップすると、本番の字幕が出ない。
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev"}' } }
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -ExpectedStream "aibyss:events" -StartAction { $started.Value = $true }
+    Assert-Equal "failed" $step.Outcome
+    Assert-False $started.Value "窓を開かない"
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason "port $($server.Port) は aibyss:events-dev を読んでいます \(期待: aibyss:events\)"
+    Assert-Match $failures[0].Reason '別のモードで動いています'
+    Assert-Match ($failures[0].Detail -join " ") 'aibyss stop で止めてから流し直してください'
+}
+
+Invoke-TestCase "step-matching-stream-is-skipped" {
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events"}' } }
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -ExpectedStream "aibyss:events" -StartAction { throw "開かない" }
+    Assert-Equal "running" $step.Outcome
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "step-ok-without-stream-is-an-old-process" {
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } }
+    $failures = New-FailureList
+    $started = [ref]$false
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -ExpectedStream "aibyss:events" -StartAction { $started.Value = $true }
+    Assert-Equal "failed" $step.Outcome
+    Assert-False $started.Value
+    Assert-Match $failures[0].Reason '古いプロセス'
+    Assert-Match ($failures[0].Detail -join " ") 'aibyss stop'
+}
+
+Invoke-TestCase "step-without-expected-stream-does-not-compare" {
+    # irodori の /health には stream がない。
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } }
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "irodori-TTS" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -StartAction { throw "開かない" }
+    Assert-Equal "running" $step.Outcome
+    Assert-Equal 0 $failures.Count
+}
+
+Invoke-TestCase "step-started-on-the-other-stream-is-a-failure" {
+    # 起動した窓の .env が読み取りと食い違っているときも、起動確認で止める。
+    [void](Use-FakeTools)
+    $port = Get-FreeTcpPort
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $port -Failures $failures -ConnectTimeoutMs 300 -WaitSec 10 -ExpectedStream "aibyss:events" -StartAction {
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev"}' } })
+    }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason '別のモードで動いています'
+}
+
+Invoke-TestCase "step-started-without-stream-is-an-old-process" {
+    [void](Use-FakeTools)
+    $port = Get-FreeTcpPort
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $port -Failures $failures -ConnectTimeoutMs 300 -WaitSec 10 -ExpectedStream "aibyss:events" -StartAction {
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok"}' } })
+    }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Match $failures[0].Reason '古いプロセス'
+}
+
+Invoke-TestCase "step-started-on-the-expected-stream-is-started" {
+    [void](Use-FakeTools)
+    $port = Get-FreeTcpPort
+    $failures = New-FailureList
+    $step = Invoke-HttpServiceStep -Name "V2" -Port $port -Failures $failures -ConnectTimeoutMs 300 -WaitSec 10 -ExpectedStream "aibyss:events" -StartAction {
+        [void](Start-FakeHttpServer -Port $port -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events"}' } })
+    }
+    Assert-Equal "started" $step.Outcome
+    Assert-Equal 0 $failures.Count
+}
+
 Invoke-TestCase "step-listening-without-health-is-a-failure" {
     # /health のない古いプロセスや、別のプログラムがポートを使っているとき。
     $server = Start-FakeHttpServer -Routes @{}
