@@ -337,18 +337,34 @@ Invoke-TestCase "window-pattern-matches-only-the-service-windows" {
     $pattern = (Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath).WindowTitlePattern
 
     $processes = @(
-        [pscustomobject]@{ Id = 1; MainWindowTitle = "aibyss-c2-dev" },
-        [pscustomobject]@{ Id = 2; MainWindowTitle = "aibyss-c2-prod" },
-        [pscustomobject]@{ Id = 3; MainWindowTitle = "aibyss-v2-dev" },
-        [pscustomobject]@{ Id = 4; MainWindowTitle = "aibyss-irodori-prod" },
+        [pscustomobject]@{ Id = 1; ProcessName = "pwsh"; MainWindowTitle = "aibyss-c2-dev" },
+        [pscustomobject]@{ Id = 2; ProcessName = "pwsh"; MainWindowTitle = "aibyss-c2-prod" },
+        [pscustomobject]@{ Id = 3; ProcessName = "pwsh"; MainWindowTitle = "aibyss-v2-dev" },
+        [pscustomobject]@{ Id = 4; ProcessName = "powershell"; MainWindowTitle = "aibyss-irodori-prod" },
         # bat の窓のタイトルは aibyss。stop を流している窓自身を閉じない。
-        [pscustomobject]@{ Id = 5; MainWindowTitle = "aibyss" },
-        [pscustomobject]@{ Id = 6; MainWindowTitle = "aibyss-c3-dev" },
-        [pscustomobject]@{ Id = 7; MainWindowTitle = "memo aibyss-c2-dev" },
-        [pscustomobject]@{ Id = 8; MainWindowTitle = "" }
+        [pscustomobject]@{ Id = 5; ProcessName = "pwsh"; MainWindowTitle = "aibyss" },
+        [pscustomobject]@{ Id = 6; ProcessName = "pwsh"; MainWindowTitle = "aibyss-c3-dev" },
+        [pscustomobject]@{ Id = 7; ProcessName = "pwsh"; MainWindowTitle = "memo aibyss-c2-dev" },
+        [pscustomobject]@{ Id = 8; ProcessName = "pwsh"; MainWindowTitle = "" }
     )
     $found = @(Find-ServiceWindowProcess -Processes $processes -TitlePattern $pattern | ForEach-Object { $_.Id })
     Assert-Equal "1,2,3,4" ($found -join ",")
+}
+
+Invoke-TestCase "a-terminal-showing-a-service-tab-is-not-closed" {
+    # Windows Terminal は前面のタブのタイトルを自分の窓のタイトルとして持つ。止めると他のタブごと閉じる。
+    $sandbox = New-TestSandbox
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{ repo_root = $sandbox } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    $pattern = (Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath).WindowTitlePattern
+
+    $processes = @(
+        [pscustomobject]@{ Id = 1; ProcessName = "WindowsTerminal"; MainWindowTitle = "aibyss-c2-dev" },
+        [pscustomobject]@{ Id = 2; ProcessName = "conhost"; MainWindowTitle = "aibyss-v2-dev" },
+        [pscustomobject]@{ Id = 3; ProcessName = "pwsh"; MainWindowTitle = "aibyss-c2-dev" }
+    )
+    $found = @(Find-ServiceWindowProcess -Processes $processes -TitlePattern $pattern | ForEach-Object { $_.Id })
+    Assert-Equal "3" ($found -join ",")
 }
 
 Invoke-TestCase "window-pattern-is-not-written-in-the-script" {

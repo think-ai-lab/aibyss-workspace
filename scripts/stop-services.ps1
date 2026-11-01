@@ -12,7 +12,7 @@
 #   - C2/V2/irodori: ポートへ接続できれば持ち主を探して Stop-Process し、閉じるまで接続で確かめる
 #   - VOICEVOX: docker stop aibyss-voicevox
 #   - 親 PowerShell ウィンドウ (タイトル aibyss-*) は自動で終了するはずだが、
-#     残っていればタイトルマッチで stop する
+#     残っていればタイトルマッチで stop する (PowerShell のプロセスだけ。Windows Terminal のタブはプロンプトで残る)
 # ──────────────────────────────────────────────────────────────
 
 param(

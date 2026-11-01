@@ -293,8 +293,15 @@ function Find-ServiceWindowProcess {
     .SYNOPSIS
         プロセスの一覧から、サービスの窓のものを選ぶ。
 
+    .DESCRIPTION
+        タイトルが一致しても、PowerShell のプロセスだけを選ぶ。
+        WHY: Windows Terminal は前面のタブのタイトルを自分の窓のタイトルとして持つ。サービスのタブが前面の
+        ときにタイトルだけで選ぶと WindowsTerminal.exe を止めることになり、run_loop や stop を流している
+        シェルのタブごと閉じてしまう。Windows Terminal の中の pwsh は窓を持たないので選ばれず、タブは
+        プロンプトのまま残る（閉じ忘れより、他のタブを巻き込むほうが害が大きい）。
+
     .PARAMETER Processes
-        プロセスの一覧（Id と MainWindowTitle を持つもの）。
+        プロセスの一覧（Id, ProcessName, MainWindowTitle を持つもの）。
 
     .PARAMETER TitlePattern
         窓のタイトルの正規表現（Get-SuiteConfig の WindowTitlePattern）。
@@ -307,7 +314,7 @@ function Find-ServiceWindowProcess {
         [Parameter(Mandatory)][string]$TitlePattern
     )
 
-    return @($Processes | Where-Object { $_.MainWindowTitle -match $TitlePattern })
+    return @($Processes | Where-Object { $_.MainWindowTitle -match $TitlePattern -and $_.ProcessName -in @("pwsh", "powershell") })
 }
 
 function Get-MissingStopOverride {
