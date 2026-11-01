@@ -306,6 +306,18 @@ Invoke-TestCase "port-still-open-after-stopping-is-a-failure" {
     Assert-Match $failures[0].Reason "1 秒待っても port $port が閉じません"
 }
 
+Invoke-TestCase "port-still-open-on-a-specific-address-is-a-failure" {
+    # 特定の NIC だけで待ち受ける V2 は、127.0.0.1 で確かめると閉じて見える。同じアドレスで確かめないと、
+    # 動いたままなのに止まったと言ってしまう。
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.2")
+    $failures = New-FailureList
+    $outcome = Stop-ListeningService -Label "V2 HUD" -Address "127.0.0.2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 1 `
+        -FindOwner { @(4242) } -StopProcess { }
+    Assert-Equal "failed" $outcome
+    Assert-Match $failures[0].Reason "1 秒待っても port $port が閉じません"
+}
+
 # ─── 窓を閉じる対象 ───────────────────────────────────────────
 
 Invoke-TestCase "window-pattern-matches-only-the-service-windows" {
