@@ -25,6 +25,9 @@
     start サブコマンド用。irodori-TTS サイドカー（GPU、port 18080、音声クローン / VoiceDesign）も
     起動する。既定では起動しない（GPU 専有 + モデルロード時間があるため opt-in）。
 
+.PARAMETER DryRun
+    start サブコマンド用。窓を開かず docker の状態も変えずに、何をするかと判定だけを表示する。
+
 .PARAMETER StopRedis
     stop サブコマンド用。Redis コンテナも停止する。既定では Redis は他用途のために残す。
 
@@ -59,6 +62,10 @@
 .EXAMPLE
     .\aibyss.ps1 start dev -Irodori
     irodori-TTS サイドカー（音声クローン / VoiceDesign）も含めて起動する。
+
+.EXAMPLE
+    .\aibyss.ps1 start -DryRun
+    何も変えずに、起動の手順と判定だけを確かめる。
 
 .EXAMPLE
     .\aibyss.ps1 stop
@@ -111,6 +118,7 @@ param(
     # start サブコマンド用
     [switch]$NoVoicevox,
     [switch]$Irodori,
+    [switch]$DryRun,
 
     # stop サブコマンド用
     [switch]$StopRedis,
@@ -170,6 +178,7 @@ function Show-AibyssHelp {
     Write-Host "  .\aibyss.ps1 start prod              " -NoNewline; Write-Host "# prod で起動" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 start prod -NoVoicevox  " -NoNewline; Write-Host "# VOICEVOX を起動済みなら省略" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 start dev -Irodori      " -NoNewline; Write-Host "# irodori-TTS サイドカーも起動 (GPU)" -ForegroundColor Gray
+    Write-Host "  .\aibyss.ps1 start -DryRun           " -NoNewline; Write-Host "# 何も変えずに手順と判定だけを表示" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 stop                    " -NoNewline; Write-Host "# 全停止（Redis は残る）" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 stop -StopRedis         " -NoNewline; Write-Host "# Redis も停止" -ForegroundColor Gray
     Write-Host "  .\aibyss.ps1 status                  " -NoNewline; Write-Host "# 稼働状態を表示" -ForegroundColor Gray
@@ -199,7 +208,9 @@ if ([string]::IsNullOrEmpty($Command) -or $Help -or $Detailed) {
 
 switch ($Command) {
     "start" {
-        & "$ScriptDir\start-services.ps1" -Mode $Mode -NoVoicevox:$NoVoicevox -Irodori:$Irodori
+        & "$ScriptDir\start-services.ps1" -Mode $Mode -NoVoicevox:$NoVoicevox -Irodori:$Irodori -DryRun:$DryRun
+        # WHY: これがないと起動に失敗してもこのスクリプトは exit 0 で終わり、呼び出し元から失敗が見えない。
+        exit $LASTEXITCODE
     }
     "stop" {
         & "$ScriptDir\stop-services.ps1" -StopRedis:$StopRedis
