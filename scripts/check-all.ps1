@@ -17,6 +17,7 @@
       - 既知にない失敗があれば exit 1
       - 既知なのに失敗しなかったものが残っていても exit 1（直したのに一覧が古いままになるのを防ぐ）
       - 流せなかったもの（ツールがない、結果ファイルがない、時間切れ）も失敗として数える
+      - 全件 skip は 1 件も流れていないので失敗として数える。skip の件数は report.json の steps にも出す
 
     環境の変更は子プロセスにだけ渡す。このスクリプトを流したシェルの環境は変わらない:
       PYTHON_DOTENV_DISABLED=1, DOTENV_CONFIG_PATH は存在しないファイル,
@@ -165,17 +166,24 @@ function Add-StepResult {
         このステップの失敗の ID。
 
     .PARAMETER TestCount
-        流れたテストの件数（数えられないステップは $null）。
+        集めたテストの件数。skip を含む（数えられないステップは $null）。
+
+    .PARAMETER SkippedCount
+        そのうち skip の件数（数えられないステップは $null）。
     #>
     param(
         [Parameter(Mandatory)][string]$Repo,
         [Parameter(Mandatory)][string]$Tool,
         [AllowEmptyCollection()][string[]]$FailureIds = @(),
-        $TestCount = $null
+        $TestCount = $null,
+        $SkippedCount = $null
     )
 
-    $Steps.Add([pscustomobject]@{ repo = $Repo; tool = $Tool; tests = $TestCount; failures = @($FailureIds) })
+    $Steps.Add([pscustomobject]@{ repo = $Repo; tool = $Tool; tests = $TestCount; skipped = $SkippedCount; failures = @($FailureIds) })
     $countText = if ($null -ne $TestCount) { "$TestCount 件中 " } else { "" }
+    if ($null -ne $SkippedCount) {
+        $countText += "(skip $SkippedCount 件) "
+    }
     $color = if ($FailureIds.Count -gt 0) { "Yellow" } else { "Green" }
     Write-Host "      -> ${countText}失敗 $($FailureIds.Count) 件" -ForegroundColor $color
 }
@@ -254,10 +262,11 @@ function Invoke-PytestStep {
     } elseif ($result.ExitCode -eq 1 -and $ids.Count -eq 0) {
         $ids.Add("${prefix}::exit-1-without-failures")
     }
-    if ($parsed.TestCount -eq 0) {
+    # WHY: 全件 skip は pytest から見れば成功（exit 0）で、1 件も流れていないのに緑になる。
+    if ($parsed.TestCount - $parsed.SkippedCount -le 0) {
         $ids.Add("${prefix}::no-tests")
     }
-    Add-StepResult -Repo $Repo -Tool "pytest" -FailureIds $ids.ToArray() -TestCount $parsed.TestCount
+    Add-StepResult -Repo $Repo -Tool "pytest" -FailureIds $ids.ToArray() -TestCount $parsed.TestCount -SkippedCount $parsed.SkippedCount
 }
 
 function Invoke-UvLockStep {
@@ -387,10 +396,11 @@ function Invoke-VitestStep {
     if ($result.ExitCode -ne 0 -and $ids.Count -eq 0) {
         $ids.Add("v2::vitest::exit-$($result.ExitCode)")
     }
-    if ($parsed.TestCount -eq 0) {
+    # WHY: 全件 skip は vitest から見れば成功（exit 0）で、1 件も流れていないのに緑になる。
+    if ($parsed.TestCount - $parsed.SkippedCount -le 0) {
         $ids.Add("v2::vitest::no-tests")
     }
-    Add-StepResult -Repo "v2" -Tool "vitest" -FailureIds $ids.ToArray() -TestCount $parsed.TestCount
+    Add-StepResult -Repo "v2" -Tool "vitest" -FailureIds $ids.ToArray() -TestCount $parsed.TestCount -SkippedCount $parsed.SkippedCount
 }
 
 function Invoke-WsTestStep {

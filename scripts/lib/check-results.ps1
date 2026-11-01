@@ -16,7 +16,8 @@ function Get-PytestFailureId {
         リポの略号（l2 / c2）。
 
     .OUTPUTS
-        PSCustomObject（TestCount, FailureIds）
+        PSCustomObject（TestCount, SkippedCount, FailureIds）。TestCount は skip を含む。
+        SkippedCount は junit の skipped 要素の数（pytest は xfail もこの要素で書くので、含む）
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -26,7 +27,11 @@ function Get-PytestFailureId {
     [xml]$document = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     $failureIds = [System.Collections.Generic.List[string]]::new()
     $testCases = @($document.SelectNodes("//testcase"))
+    $skipped = 0
     foreach ($testCase in $testCases) {
+        if ($testCase.SelectSingleNode("skipped")) {
+            $skipped += 1
+        }
         if ($testCase.SelectSingleNode("failure|error")) {
             # 収集の失敗は classname が空で、name にモジュール名が入る。
             $className = $testCase.GetAttribute("classname")
@@ -35,7 +40,7 @@ function Get-PytestFailureId {
             $failureIds.Add("${Repo}::pytest::$identifier")
         }
     }
-    return [pscustomobject]@{ TestCount = $testCases.Count; FailureIds = $failureIds.ToArray() }
+    return [pscustomobject]@{ TestCount = $testCases.Count; SkippedCount = $skipped; FailureIds = $failureIds.ToArray() }
 }
 
 function Get-VitestFailureId {
@@ -53,7 +58,7 @@ function Get-VitestFailureId {
         リポのルート。ID のパスを相対にして、置き場所で ID が変わらないようにする。
 
     .OUTPUTS
-        PSCustomObject（TestCount, FailureIds）
+        PSCustomObject（TestCount, SkippedCount, FailureIds）。TestCount は skip を含む
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -65,6 +70,7 @@ function Get-VitestFailureId {
     $root = ($RootDir -replace '\\', '/').TrimEnd('/') + '/'
     $failureIds = [System.Collections.Generic.List[string]]::new()
     $testCount = 0
+    $skipped = 0
     foreach ($fileResult in @($report.testResults)) {
         $file = $fileResult.name -replace '\\', '/'
         if ($file.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -72,6 +78,8 @@ function Get-VitestFailureId {
         }
         $assertions = @($fileResult.assertionResults)
         $testCount += $assertions.Count
+        # describe.skip と it.todo は exit 0 のまま、この 3 つの status で並ぶ。
+        $skipped += @($assertions | Where-Object { $_.status -in @("pending", "skipped", "todo") }).Count
         foreach ($assertion in $assertions) {
             if ($assertion.status -eq "failed") {
                 $failureIds.Add("${Repo}::vitest::${file}::$($assertion.fullName)")
@@ -82,7 +90,7 @@ function Get-VitestFailureId {
             $failureIds.Add("${Repo}::vitest::${file}::(load)")
         }
     }
-    return [pscustomobject]@{ TestCount = $testCount; FailureIds = $failureIds.ToArray() }
+    return [pscustomobject]@{ TestCount = $testCount; SkippedCount = $skipped; FailureIds = $failureIds.ToArray() }
 }
 
 function Get-TscFailureId {

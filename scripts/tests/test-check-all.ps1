@@ -50,6 +50,26 @@ function ConvertTo-VitestReport {
     return @{ success = -not ($FailFile -or $LoadFailure); testResults = $results.ToArray() } | ConvertTo-Json -Depth 6
 }
 
+function ConvertTo-VitestSkipReport {
+    <#
+    .SYNOPSIS
+        指定の status の assertion を並べた vitest の json レポートを作る。
+
+    .PARAMETER Root
+        テストファイルの根。
+
+    .PARAMETER Statuses
+        assertion の status の一覧。
+
+    .OUTPUTS
+        string
+    #>
+    param([string]$Root, [string[]]$Statuses)
+    $assertions = @(for ($i = 0; $i -lt $Statuses.Count; $i++) { @{ fullName = "group case $i"; status = $Statuses[$i] } })
+    $file = @{ name = "$($Root -replace '\\', '/')/src/__tests__/a.test.ts"; status = "passed"; message = ""; assertionResults = $assertions }
+    return @{ success = $true; testResults = @($file) } | ConvertTo-Json -Depth 6
+}
+
 $script:KnownTscOutput = @"
 src/events.ts(82,19): error TS2352: Conversion of type 'Record<string, unknown>' to type 'TtsDonePayload' may be a mistake
   Type 'Record<string, unknown>' is missing the following properties
@@ -79,6 +99,7 @@ Invoke-TestCase "pytest-junit-skips-are-not-failures" {
     Set-Content -LiteralPath $path -Value $script:JunitAllPass -Encoding UTF8
     $parsed = Get-PytestFailureId -Path $path -Repo "c2"
     Assert-Equal 2 $parsed.TestCount
+    Assert-Equal 1 $parsed.SkippedCount
     Assert-Equal 0 @($parsed.FailureIds).Count
 }
 
@@ -98,6 +119,16 @@ Invoke-TestCase "vitest-load-failure-is-a-failure" {
     Set-Content -LiteralPath $path -Value (ConvertTo-VitestReport -Root $sandbox -LoadFailure) -Encoding UTF8
     $parsed = Get-VitestFailureId -Path $path -Repo "v2" -RootDir $sandbox
     Assert-Equal "v2::vitest::src/__tests__/broken.test.ts::(load)" @($parsed.FailureIds)[0]
+}
+
+Invoke-TestCase "vitest-json-counts-pending-skipped-and-todo" {
+    $sandbox = New-TestSandbox
+    $path = Join-Path $sandbox "vitest.json"
+    Set-Content -LiteralPath $path -Value (ConvertTo-VitestSkipReport -Root $sandbox -Statuses @("passed", "pending", "skipped", "todo")) -Encoding UTF8
+    $parsed = Get-VitestFailureId -Path $path -Repo "v2" -RootDir $sandbox
+    Assert-Equal 4 $parsed.TestCount
+    Assert-Equal 3 $parsed.SkippedCount
+    Assert-Equal 0 @($parsed.FailureIds).Count
 }
 
 Invoke-TestCase "tsc-output-ignores-line-numbers-and-counts-repeats" {
@@ -522,6 +553,32 @@ Invoke-TestCase "pytest-with-no-tests-is-a-failure" {
     $run = Invoke-CheckAll -Fixture $fixture
     Assert-Equal 1 $run.ExitCode
     Assert-True ("l2::pytest::no-tests" -in @($run.Report.new))
+}
+
+Invoke-TestCase "pytest-with-only-skips-is-a-failure" {
+    # conftest の skip の条件を誤ると、1 件も流れないまま pytest は exit 0 を返す。
+    $allSkipped = '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="2" time="0.1"><testcase classname="tests.test_a" name="test_a" time="0.000"><skipped type="pytest.skip" message="skip">skip</skipped></testcase><testcase classname="tests.test_a" name="test_b" time="0.000"><skipped type="pytest.skip" message="skip">skip</skipped></testcase></testsuite></testsuites>'
+    $fixture = New-CheckFixture -L2Junit $allSkipped
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "l2::pytest::no-tests"
+}
+
+Invoke-TestCase "vitest-with-only-skips-is-a-failure" {
+    $fixture = New-CheckFixture -VitestReport (ConvertTo-VitestSkipReport -Root "fixture" -Statuses @("skipped", "pending", "todo"))
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::vitest::no-tests"
+}
+
+Invoke-TestCase "skip-counts-are-shown-and-reported" {
+    # 全件 skip でない限り失敗にはしない。増えたことに気づけるよう、件数を出す。
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '2 件中 \(skip 1 件\) 失敗 0 件'
+    $pytest = @($run.Report.steps | Where-Object { $_.repo -eq "l2" -and $_.tool -eq "pytest" })[0]
+    Assert-Equal 2 $pytest.tests
+    Assert-Equal 1 $pytest.skipped
+    $vitest = @($run.Report.steps | Where-Object { $_.repo -eq "v2" -and $_.tool -eq "vitest" })[0]
+    Assert-Equal 2 $vitest.tests
+    Assert-Equal 0 $vitest.skipped
 }
 
 Invoke-TestCase "outdated-lock-is-a-failure" {
