@@ -78,7 +78,7 @@ flowchart LR
 
 ## 港の制御卓（起動・状態確認・点検）
 
-Suite の起動と点検は `scripts/` のコマンドで行います。どのコマンドも、成否を**終了コード**で返します。緑の表示を信じて配信に入り、無音で初めて気づく、という事故を防ぐためです。
+Suite の起動と点検は `scripts/` のコマンドで行います。`start`, `stop`, スモークテスト, `check-all` は、成否を**終了コード**で返します。緑の表示を信じて配信に入り、無音で初めて気づく、という事故を防ぐためです。`status` と `observe` は表示だけで、成否を終了コードでは返しません（いつも `exit 0`）。
 
 ### 前提
 
@@ -104,9 +104,18 @@ Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いてい�
 | `docker info` が応答する | 即 `exit 1`（一覧に Docker と Redis） |
 | Redis: 毎回 `docker compose up -d --wait --wait-timeout 60 redis` | 即 `exit 1`（C2 や V2 の窓を開かない） |
 | VOICEVOX: `/version` が固定版（ポートが開いていても版を見る） | 一覧に積む |
-| C2 / V2: `/health` が 200。起動済みでスキップするのもこのときだけ | listen 中で 503 なら窓を開かず一覧に積む |
-| 認証のないポート（6379, 15021, 8100, 8101）が `127.0.0.1` へ繋がり、LAN 側のアドレスへは繋がらない | 一覧に積む（Docker の分は `docker ps` の Ports も見る） |
-| V2 の 3200 も同じ（`V2_HUD_HOST` が未指定のときだけ） | 一覧に積む |
+| C2 / V2: `/health` が 200 で、読んでいるストリーム（`stream`）がそのモードの設定と同じ。起動済みでスキップするのもこのときだけ | listen 中で 503 か別のストリームなら窓を開かず一覧に積む |
+| 認証のないポート（6379, 15021, C2 の dev と prod）が `127.0.0.1` へ繋がり、LAN 側のアドレスへは繋がらない | 一覧に積む（Docker の分は `docker ps` の Ports も見る）。LAN 側のアドレスが見つからなければ、黄色で「LAN の確認なし」と出す |
+| V2 のポートも同じ（`V2_HUD_HOST` が未指定か loopback の値のとき。`0.0.0.0` などの LAN へ出す指定なら確認から外す） | 一覧に積む |
+
+C2 と V2 のポートの既定は 8101（C2 の dev）, 8100（C2 の prod）, 3200（V2）です。`.env` などに `C2_API_PORT`, `V2_HUD_PORT` を書くと、`start`, `stop`, `status` も同じ値を見ます。読む順は各サービスの run スクリプトと同じで、dev は `.env.dev` > `.env` > プロセスの環境変数、prod は `.env` > プロセスの環境変数です。ポート番号として読めない値は、何かを動かす前に一覧に積みます。
+
+**dev と prod を切り替えるときは、先に `aibyss stop` で止めます。** V2 は dev と prod で同じポートを使うので、dev の V2 が残ったまま prod を起動すると、`/health` は 200 なのに本番の字幕と bubble が出ません。`start` はこの状態を見つけると次のように止まります。
+
+```text
+[FAIL] V2: port 3200 は aibyss:events-dev を読んでいます (期待: aibyss:events)。別のモードで動いています
+       aibyss stop で止めてから流し直してください
+```
 
 失敗は集計して最後に赤い一覧で出します。起動の失敗には、Windows の除外ポートレンジ（`netsh int ipv4 show excludedportrange protocol=tcp`）の該当行を添えます。
 
@@ -127,6 +136,38 @@ Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いてい�
 
 Stream Deck やダブルクリック用に `scripts/aibyss-start-dev.bat`, `aibyss-start-prod.bat`, `aibyss-stop.bat` があります。呼び出し元が窓を隠していても新しい窓で開き、終わっても閉じないので、赤い一覧を読めます。
 
+bat には次のオプションが固定で付いています。
+
+| bat | 流すコマンド | 気をつけること |
+|---|---|---|
+| `aibyss-start-dev.bat` | `aibyss.ps1 start dev -Irodori` | irodori-TTS がない環境では 180 秒待ってから `[FAIL] irodori-TTS` になります。その場合は `aibyss.ps1 start dev` を直接使います |
+| `aibyss-start-prod.bat` | `aibyss.ps1 start prod -Irodori` | 同上（`aibyss.ps1 start prod`） |
+| `aibyss-stop.bat` | `aibyss.ps1 stop -StopRedis` | Redis も止めます |
+
+### 止める — `aibyss.ps1 stop`
+
+```powershell
+.\scripts\aibyss.ps1 stop              # C2 / V2 / irodori-TTS / VOICEVOX を止める（Redis は残す）
+.\scripts\aibyss.ps1 stop -StopRedis   # Redis も止める
+```
+
+dev と prod の両方のポートを止めます。止まったかどうかは TCP 接続で確かめ、ポートが閉じるまでは止まったと言いません（`Get-NetTCPConnection` などの一覧は listener を返さないことがあるので、誰を止めるかを探すためだけに読みます）。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 全部止まった（もともと止まっていたものを含む）。`-StopRedis` なしの Redis は動いたまま |
+| 1 | 止められないものがある。赤い一覧を見る |
+
+```text
+════════════════════════════════════════════════════════════
+ 停止できていません (1 件)
+════════════════════════════════════════════════════════════
+[FAIL] C2 (dev): port 8101 は開いていますが、待ち受けているプロセスを見つけられません
+       タスク マネージャーなどで止めてから流し直してください
+```
+
+Docker Desktop が動いていないときは、コンテナも動いていないので失敗にしません（ポートが開いていれば失敗に積みます）。コンテナ `aibyss-voicevox` が動いていないのに VOICEVOX のポートが開いているときは、別の経路で動かしているものなので止めず、黄色で知らせます。
+
 ### 状態を見る — `aibyss.ps1 status`
 
 ```powershell
@@ -138,8 +179,8 @@ Stream Deck やダブルクリック用に `scripts/aibyss-start-dev.bat`, `aiby
   VOICEVOX           port 15021 : 起動 (0.26.0)
   irodori-TTS        port 18080 : 正常
   C2 (prod)          port 8100  : 停止
-  C2 (dev)           port 8101  : 正常 (最後の読み取り 1.2 秒前)
-  V2 HUD             port 3200  : 正常
+  C2 (dev)           port 8101  : 正常 (最後の読み取り 1.2 秒前) stream=aibyss:events-dev
+  V2 HUD             port 3200  : 正常 stream=aibyss:events-dev (dev の設定と一致)
     OBS などからの接続 : 8 件 (同じ機械から 1 件)
 
 Redis:
@@ -152,8 +193,11 @@ Redis:
     cg-v2          lag 0 / pending 0 / consumers 1
 ```
 
-- C2 と V2 は `/health` で見ます。**ポートが開いていても、consumer が止まっていれば「異常」と出ます**（`consumer_stopped`, `consumer_stale`, `redis.sub=false` など）
-- 「異常 ※ HTTP 404」は、`/health` のない古いプロセスが動いているときです。再起動してください
+- C2 と V2 は `/health` で見ます。**ポートが開いていても、consumer が止まっていれば「異常」と出ます**（`consumer_stopped`, `consumer_stale`, `append_failing`, `consumer=stale`, `redis.sub=false` など）
+- `stream` はそのプロセスが読んでいるストリームです。C2 はそのモードの設定と違えば「異常」（赤）と出ます。V2 は dev と prod で同じポートを使うので、どちらの設定と一致するかを添え、どちらとも違えば黄色で出します
+- V2 のアドレスとポートは dev と prod の両方の設定を順に試し、最初に繋がったものを表示します。どれも繋がらなければ「停止」です
+- 「異常 ※ HTTP 404」は `/health` のない古いプロセス、「異常 ※ ... stream がありません」は `stream` を返さない古いプロセスが動いているときです。`aibyss stop` で止めて起動し直してください
+- 「設定が無効」は、`C2_API_PORT` や `V2_HUD_PORT` をポート番号として読めないか、`V2_HUD_HOST` に IPv6 のアドレスが書いてあるときです（接続の確認が IPv4 だけなので、`::` 以外は IPv4 で書きます）
 - `lag` が増え続けているなら、その group の読み手が止まっています
 - Redis へ流すのは `INFO server`, `XLEN`, `XINFO GROUPS` だけです。実発話や端末名が出るコマンドは流しません
 
@@ -244,16 +288,23 @@ pwsh -File .\scripts\tests\run-all.ps1
 
 判定の部品は `scripts/lib/` にあり、`scripts/tests/` のテストから流します。pwsh だけで動きます（Pester は不要）。動いている実サービスには触りません。ポートは OS に空きを選ばせた高位ポート、C2 や V2 は loopback の偽の HTTP サーバ（`System.Net.HttpListener`）、LAN 側のアドレスは `127.0.0.2`、`docker` や `uv` は `PATH` の先頭に置いた偽物（`scripts/tests/fake-tools/`）です。
 
+`stop-services.ps1` のテストは、高位ポートで listen する使い捨てのプロセスを本当に止めます。流すのは既定のポートと窓のパターンを書き換えた写しで、ポートや窓のパターンの差し替えが足りなければ何もせずに `exit 2` で終わるので、実サービスと実の窓へは届きません。
+
 ### トラブルシュート
 
 | 症状 | 確かめること |
 |---|---|
 | `[FAIL] Docker` | Docker Desktop を起動してから流し直す |
 | `[FAIL] C2` / `[FAIL] V2` で `HTTP 404` | `/health` のない古いプロセスが動いている。`aibyss stop` で止めてから流し直す |
+| `[FAIL] V2` で「別のモードで動いています」 | 別のモードのプロセスが同じポートで動いている。`aibyss stop` で止めてから流し直す |
+| `[FAIL] C2` / `[FAIL] V2` で「古いプロセスが動いています」 | `/health` に `stream` を返さない古いプロセスが動いている。`aibyss stop` で止めてから流し直す |
+| `[FAIL] V2` で「IPv4 のアドレスを書いてください」 | `V2_HUD_HOST` に `::` 以外の IPv6 のアドレスが書いてある。接続の確認が IPv4 だけなので、IPv4 のアドレスへ直す |
+| 「ポート番号として読めません」 | `.env` か `.env.dev` の `C2_API_PORT`, `V2_HUD_PORT` を 1 から 65535 の整数へ直す |
+| `aibyss stop` で「待ち受けているプロセスを見つけられません」 | ポートは開いているのに持ち主が分からない。タスク マネージャーなどで止めてから流し直す |
 | `[FAIL] C2` で `.env.dev` がない | `cp .env.dev.example .env.dev`（V2 は `cp .env.example .env.dev` して `REDIS_STREAM_KEY` を変更） |
 | `/health` が `disabled` | そのサービスの `.env` の `REDIS_URL` が空で、イベントを受け取っていない |
 | `[FAIL] VOICEVOX` で版が違う | `docker rm -f aibyss-voicevox` で古いコンテナを消してから流し直す |
-| `excludedportrange` の行が添えられている | そのポートは Windows が予約していて bind できない。別のポートへ変えるか、予約を解放する |
+| `excludedportrange` の行が添えられている | そのポートは Windows が予約していて bind できない。別のポートへ変えるか（`C2_API_PORT`, `V2_HUD_PORT` を `.env` か `.env.dev` に書く。L2 の `L2_C2_URL`, `L2_V2_URL` も合わせる）、予約を解放する |
 | `[FAIL] Redis` で LAN 側から繋がる | `docker-compose.yml` の `ports` が `127.0.0.1:` で始まっているかを見る |
 | スモークが exit 2 | 本番を指している。意図どおりなら `-AllowProd` を付ける |
 
