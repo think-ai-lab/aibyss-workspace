@@ -152,6 +152,11 @@ Invoke-TestCase "status-line-v2-matching-neither-setting-is-yellow" {
     Assert-Equal "Yellow" $line.Color
     Assert-Match $line.Text 'stream=aibyss:other'
     Assert-Match $line.Text 'どちらの設定とも違います'
+
+    # Redis のキーは大文字と小文字を区別するので、綴りが同じでも別のストリーム。一致と出すと嘘の緑になる。
+    $otherCase = Format-HealthStatusLine -Health (Get-HealthFromFake 200 '{"status":"ok","stream":"AIBYSS:EVENTS"}') -Port 3200 -ModeStreams @{ dev = "aibyss:events-dev"; prod = "aibyss:events" }
+    Assert-Equal "Yellow" $otherCase.Color
+    Assert-Match $otherCase.Text 'どちらの設定とも違います'
 }
 
 Invoke-TestCase "status-line-other-states" {
