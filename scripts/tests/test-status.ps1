@@ -196,6 +196,8 @@ Invoke-TestCase "status-only-runs-allowed-redis-commands" {
     Assert-Equal 5 $execCalls.Count "INFO 1 回、ストリームごとに XLEN と XINFO GROUPS"
     foreach ($call in $execCalls) {
         Assert-Match $call.joined '^compose exec -T redis redis-cli --raw (INFO server|XLEN aibyss:events(-dev)?|XINFO GROUPS aibyss:events(-dev)?)$'
+        # compose ファイルのある場所で流す。他の場所では redis のサービスが見つからない。
+        Assert-Equal (Split-Path -Parent $script:ScriptsDir) $call.cwd
     }
 }
 

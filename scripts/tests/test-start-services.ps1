@@ -16,8 +16,14 @@ function New-StartFixture {
     .PARAMETER V2EnvLines
         V2 の .env に足す行。
 
+    .PARAMETER V2EnvDevLines
+        V2 の .env.dev に足す行。
+
     .PARAMETER OmitC2DevEnv
         C2 の .env.dev を置かない。
+
+    .PARAMETER OmitV2Env
+        V2 の .env を置かない。
 
     .PARAMETER LanAddresses
         LAN 側のアドレスとして試すもの。
@@ -32,7 +38,9 @@ function New-StartFixture {
     #>
     param(
         [string[]]$V2EnvLines = @(),
+        [string[]]$V2EnvDevLines = @(),
         [switch]$OmitC2DevEnv,
+        [switch]$OmitV2Env,
         [string[]]$LanAddresses = @("127.0.0.2"),
         [switch]$PortsInEnvFiles
     )
@@ -55,6 +63,12 @@ function New-StartFixture {
     }
     if ($V2EnvLines.Count -gt 0) {
         Add-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env") -Value $V2EnvLines -Encoding UTF8
+    }
+    if ($V2EnvDevLines.Count -gt 0) {
+        Add-Content -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env.dev") -Value $V2EnvDevLines -Encoding UTF8
+    }
+    if ($OmitV2Env) {
+        Remove-Item -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env")
     }
 
     $ports = @{
@@ -140,10 +154,15 @@ function Start-HealthyServices {
 
     .PARAMETER SkipVoicevox
         VOICEVOX を立てない。
-    #>
-    param($Fixture, [int]$C2Port = 0, [string]$Stream = "aibyss:events-dev", [switch]$SkipC2, [switch]$SkipV2, [switch]$SkipVoicevox)
 
-    [void](Start-FakeTcpListener -Port $Fixture.Ports.Redis)
+    .PARAMETER SkipRedis
+        Redis を立てない。
+    #>
+    param($Fixture, [int]$C2Port = 0, [string]$Stream = "aibyss:events-dev", [switch]$SkipC2, [switch]$SkipV2, [switch]$SkipVoicevox, [switch]$SkipRedis)
+
+    if (-not $SkipRedis) {
+        [void](Start-FakeTcpListener -Port $Fixture.Ports.Redis)
+    }
     if (-not $SkipVoicevox) {
         [void](Start-FakeHttpServer -Port $Fixture.Ports.Voicevox -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } })
     }
@@ -307,6 +326,18 @@ Invoke-TestCase "all-healthy-exits-0-without-opening-windows" {
     # Redis は port が開いていても毎回 compose up を流す。
     $compose = @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^compose up' })
     Assert-Equal 1 $compose.Count
+    # Stream Deck などから流すと作業ディレクトリは別の場所になる。compose ファイルのある場所で流す。
+    Assert-Equal (Split-Path -Parent $script:ScriptsDir) $compose[0].cwd
+}
+
+Invoke-TestCase "compose-success-with-redis-port-closed-is-listed" {
+    # compose の成功を信じず、接続でも確かめる。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipRedis
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture)
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text "\[FAIL\] Redis: 127\.0\.0\.1:$($fixture.Ports.Redis) へ接続できません"
+    Assert-NotMatch $run.Text '起動完了'
 }
 
 Invoke-TestCase "c2-503-is-listed-and-does-not-open-a-window" {
@@ -531,13 +562,22 @@ Invoke-TestCase "redis-reachable-from-lan-is-listed" {
 }
 
 Invoke-TestCase "both-c2-ports-are-guarded" {
-    $fixture = New-StartFixture
-    Start-HealthyServices -Fixture $fixture
-    # dev で流しても、prod の port が LAN へ出ていれば失敗にする。
-    [void](Start-FakeTcpListener -Port $fixture.Ports.C2Prod -Address "127.0.0.2")
-    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
-    Assert-Equal 1 $run.ExitCode
-    Assert-Match $run.Text '\[FAIL\] C2 \(prod\)'
+    # どちらのモードで流しても、dev と prod の両方の port を確かめる。
+    foreach ($mode in @("dev", "prod")) {
+        $fixture = New-StartFixture
+        if ($mode -eq "dev") {
+            Start-HealthyServices -Fixture $fixture
+        } else {
+            Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+        }
+        # HTTP.sys は同じポートを生の TCP と共有できないので、LAN 側の口も偽の HTTP サーバで作る。
+        [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.C2Dev -Routes @{})
+        [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $fixture.Ports.C2Prod -Routes @{})
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", $mode, "-DryRun")
+        Assert-Equal 1 $run.ExitCode "$mode $($run.Text)"
+        Assert-Match $run.Text '\[FAIL\] C2 \(dev\)' $mode
+        Assert-Match $run.Text '\[FAIL\] C2 \(prod\)' $mode
+    }
 }
 
 Invoke-TestCase "docker-publish-on-all-interfaces-is-listed" {
@@ -548,6 +588,41 @@ Invoke-TestCase "docker-publish-on-all-interfaces-is-listed" {
     Assert-Equal 1 $run.ExitCode
     Assert-Match $run.Text '\[FAIL\] Redis'
     Assert-Match $run.Text '0\.0\.0\.0'
+}
+
+Invoke-TestCase "voicevox-publish-on-all-interfaces-is-listed" {
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $rules = Get-HealthyDockerRule -Fixture $fixture -Override @(@{ match = "^ps --format"; stdout = "aibyss-voicevox`t0.0.0.0:$($fixture.Ports.Voicevox)->50021/tcp`n" })
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules $rules -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] VOICEVOX: コンテナ aibyss-voicevox'
+    Assert-Match $run.Text '0\.0\.0\.0'
+}
+
+Invoke-TestCase "each-mode-reads-its-own-v2-host" {
+    # .env と .env.dev で値が違うとき、prod は .env だけを読む。
+    $prod = New-StartFixture -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -V2EnvDevLines @("V2_HUD_HOST=127.0.0.1")
+    Start-HealthyServices -Fixture $prod -C2Port $prod.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    [void](Start-FakeHttpServer -Address "127.0.0.2" -Port $prod.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":1,"loopback":0,"lan":1}}' } })
+    $prodRun = Invoke-StartServices -Fixture $prod -DockerRules (Get-HealthyDockerRule -Fixture $prod) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $prodRun.ExitCode $prodRun.Text
+    Assert-NotMatch $prodRun.Text '\[dry-run\] V2 の窓' "127.0.0.2 の V2 を見つける"
+
+    $dev = New-StartFixture -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -V2EnvDevLines @("V2_HUD_HOST=127.0.0.1")
+    Start-HealthyServices -Fixture $dev
+    $devRun = Invoke-StartServices -Fixture $dev -DockerRules (Get-HealthyDockerRule -Fixture $dev) -Arguments @("-DryRun")
+    Assert-Equal 0 $devRun.ExitCode $devRun.Text
+    Assert-NotMatch $devRun.Text '\[dry-run\] V2 の窓' "127.0.0.1 の V2 を見つける"
+}
+
+Invoke-TestCase "prod-without-the-v2-env-file-is-listed" {
+    $fixture = New-StartFixture -OmitV2Env
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: 起動に要るファイルがありません: .*\.env'
+    Assert-NotMatch $run.Text '\[dry-run\] V2 の窓'
 }
 
 Invoke-TestCase "v2-on-lan-fails-unless-the-host-says-lan" {

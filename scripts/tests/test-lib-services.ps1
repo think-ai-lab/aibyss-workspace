@@ -388,6 +388,32 @@ Invoke-TestCase "voicevox-new-container-uses-loopback-and-the-pinned-image" {
     Assert-Match $run.joined ([regex]::Escape($pinnedImage))
 }
 
+Invoke-TestCase "voicevox-run-without-an-answer-is-a-failure" {
+    # docker run が成功しても、/version が答えなければ起動できたと言わない。
+    $scenario = Use-FakeTools -Docker @(
+        @{ match = "^ps -a"; stdout = "" },
+        @{ match = "^run"; exit = 0 }
+    )
+    $failures = New-FailureList
+    Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig) -Failures $failures)
+    Assert-Match $failures[0].Reason '1 秒待っても /version に答えません'
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^run' }).Count
+}
+
+Invoke-TestCase "voicevox-run-with-an-answer-is-started" {
+    $server = Start-FakeHttpServer -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } }
+    $scenario = Use-FakeTools -Docker @(
+        @{ match = "^ps -a"; stdout = "" },
+        @{ match = "^run"; exit = 0 }
+    )
+    # 偽のサーバは最初から待ち受けているので、docker run の前の接続の確認だけ「閉じている」ことにする。
+    function Test-TcpPort { param([string]$Address, [int]$Port, [int]$TimeoutMs) return $false }
+    $failures = New-FailureList
+    Assert-Equal "started" (Invoke-VoicevoxStep -Config (New-TestConfig -VoicevoxPort $server.Port) -Failures $failures)
+    Assert-Equal 0 $failures.Count
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $scenario -Tool "docker" | Where-Object { $_.joined -match '^run' }).Count
+}
+
 Invoke-TestCase "voicevox-existing-pinned-container-is-started-not-recreated" {
     $scenario = Use-FakeTools -Docker @(
         @{ match = "^ps -a"; stdout = "$pinnedImage`n" },
