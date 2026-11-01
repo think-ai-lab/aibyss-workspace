@@ -738,6 +738,98 @@ Invoke-TestCase "missing-pwsh-exits-1-without-falling-back" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "先へ進まない"
 }
 
+function New-WindowRecordingCopy {
+    <#
+    .SYNOPSIS
+        窓を開く代わりに引数を記録する start-services.ps1 の写しを作る。
+
+    .DESCRIPTION
+        WHY: 窓を開く経路は起動の本体なのに、サービスが動いているときと -DryRun では通らない。ここを通さないと、
+        C2 の窓で V2 のスクリプトを開くような配線の誤りに、実際に起動するまで気づけない。本物の窓は開けないので、
+        写しの中で同じ名前の関数を定義して Start-Process を隠す（PowerShell はコマンドレットより関数を先に探す）。
+        記録の先は環境変数 AIBYSS_TEST_WINDOW_LOG で受け取る。
+
+    .OUTPUTS
+        string（写しのパス）
+    #>
+    $scriptsDir = Join-Path (Join-Path (New-TestSandbox) "aibyss-workspace") "scripts"
+    New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:ScriptsDir "lib") -Destination $scriptsDir -Recurse
+
+    $text = [System.IO.File]::ReadAllText($script:StartScript)
+    $anchor = '$ErrorActionPreference = "Stop"'
+    if (-not $text.Contains($anchor)) {
+        throw "写しの書き換えの対象が見つかりません: $anchor"
+    }
+    $recorder = 'function Start-Process { param($FilePath, $ArgumentList) Add-Content -LiteralPath $env:AIBYSS_TEST_WINDOW_LOG -Value (@((Split-Path -Leaf $FilePath)) + $ArgumentList -join " ") -Encoding UTF8 }'
+    $copyPath = Join-Path $scriptsDir "start-services.ps1"
+    [System.IO.File]::WriteAllText($copyPath, $text.Replace($anchor, "$recorder`n$anchor"), [System.Text.UTF8Encoding]::new($false))
+    return $copyPath
+}
+
+function Read-RecordedWindow {
+    <#
+    .SYNOPSIS
+        New-WindowRecordingCopy の記録から、開いたコマンドと窓のタイトルとスクリプトを読む。
+
+    .PARAMETER LogPath
+        記録のパス。
+
+    .OUTPUTS
+        PSCustomObject（Command, Title, Script）の配列。窓を 1 つも開いていなければ空
+    #>
+    param([Parameter(Mandatory)][string]$LogPath)
+
+    if (-not (Test-Path -LiteralPath $LogPath)) {
+        return @()
+    }
+    return @(Get-Content -LiteralPath $LogPath -Encoding UTF8 | ForEach-Object {
+        $fields = @($_ -split ' ')
+        $encoded = $fields[[array]::IndexOf($fields, "-EncodedCommand") + 1]
+        $decoded = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
+        # WHY: 窓の pwsh が読むのと同じ構文解析にかける。正規表現だと、' を含むパスで読み違える。
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($decoded, [ref]$null, [ref]$errors)
+        Assert-Equal 0 @($errors).Count "構文エラー: $decoded"
+        $values = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.StringConstantType -eq "SingleQuoted" }, $true) | ForEach-Object { $_.Value })
+        [pscustomobject]@{ Command = $fields[0]; Title = $values[0]; Script = $values[1] }
+    })
+}
+
+Invoke-TestCase "each-window-opens-the-script-of-its-service-and-mode" {
+    # C2 と V2 と irodori が動いていないときの起動。窓は記録だけで開かないので、どのサービスも上限まで待って赤くなる。
+    foreach ($mode in @("dev", "prod")) {
+        $fixture = New-StartFixture
+        Start-HealthyServices -Fixture $fixture -SkipC2 -SkipV2
+        $logPath = Join-Path $fixture.Dir "windows.log"
+        $scenario = New-FakeToolScenario -Directory $fixture.Dir -Rules @{
+            docker = (Get-HealthyDockerRule -Fixture $fixture)
+            netsh  = @(@{ match = "excludedportrange"; stdout = "" })
+        }
+        $environment = Get-FakeToolEnvironment -Scenario $scenario -Extra @{ AIBYSS_TEST_WINDOW_LOG = $logPath }
+        $result = Invoke-ChildScript -ScriptPath (New-WindowRecordingCopy) -Environment $environment `
+            -Arguments @("-OverridesPath", $fixture.OverridesPath, "-Mode", $mode, "-Irodori")
+        $text = "$($result.StdOut)`n$($result.StdErr)"
+        Assert-Equal 1 $result.ExitCode $text
+        Assert-NotMatch $text '起動完了'
+
+        $windows = @(Read-RecordedWindow -LogPath $logPath)
+        Assert-Equal 3 $windows.Count "$mode $text"
+        $expected = @(
+            @{ Title = "aibyss-irodori-$mode"; Script = "aibyss-lab-lounge\scripts\run_irodori_sidecar.ps1" },
+            @{ Title = "aibyss-c2-$mode"; Script = "aibyss-coral-chronicle\scripts\run_$mode.ps1" },
+            @{ Title = "aibyss-v2-$mode"; Script = "aibyss-nautilus-v2\scripts\run_$mode.ps1" }
+        )
+        for ($i = 0; $i -lt 3; $i++) {
+            # 窓は pwsh で開く。Windows PowerShell 5.1 だと、呼び先のスクリプトを読めずに窓の中で落ちる。
+            Assert-Match $windows[$i].Command '^pwsh(\.exe)?$'
+            # stop-services はこのタイトルで窓を見つける。
+            Assert-Equal $expected[$i].Title $windows[$i].Title
+            Assert-Equal (Join-Path $fixture.RepoRoot $expected[$i].Script) $windows[$i].Script
+        }
+    }
+}
+
 Invoke-TestCase "windows-powershell-does-not-run-the-script" {
     # 5.1 で流しても、途中まで動いて実サービスへ触ることはない。
     $windowsPowerShell = Get-Command "powershell.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
