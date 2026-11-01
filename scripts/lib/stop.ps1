@@ -45,6 +45,26 @@ function Wait-TcpPortClosed {
     return $false
 }
 
+function Format-ProcessLabel {
+    <#
+    .SYNOPSIS
+        表示用の「名前 PID=番号」を返す。
+
+    .DESCRIPTION
+        名前は止める前に読む。止めた後は読めない。
+
+    .PARAMETER ProcessId
+        プロセスの ID。
+
+    .OUTPUTS
+        string
+    #>
+    param([Parameter(Mandatory)][int]$ProcessId)
+
+    $name = (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)?.ProcessName
+    return "$(if ($name) { $name } else { '(unknown)' }) PID=$ProcessId"
+}
+
 function Stop-ListeningService {
     <#
     .SYNOPSIS
@@ -55,6 +75,11 @@ function Stop-ListeningService {
         WHY: 一覧（Get-NetTCPConnection）が listener を返さないだけで「停止済み」と言うと、古い C2 や V2 が
         残ったまま次の起動へ進む。一覧は「誰を止めるか」を探すためだけに読む。見つからなければ読み直し、
         それでも見つからなければ失敗に積む。止めた後も、閉じるまでは止まったと言わない。
+
+        持ち主は、Suite のサービスだと確かめてから止める。違えば止めずに失敗に積む。確かめられないときも止めない。
+        WHY: ポートが同じだけの別のプログラムを強制終了しない（Docker がコンテナのポートを公開しているときの持ち主は
+        Docker のバックエンドで、止めると公開中の Redis や VOICEVOX も巻き込む）。/health の形では判定しない。
+        /health のない古いプロセスを止められなくなるため。
 
     .PARAMETER Label
         サービス名（表示と失敗の一覧に出る）。
@@ -70,6 +95,9 @@ function Stop-ListeningService {
 
     .PARAMETER FindOwner
         ポートを受け取り、待ち受けているプロセスの PID の配列を返す処理。
+
+    .PARAMETER IsSuiteOwner
+        PID を受け取り、そのプロセスが Suite のサービスなら真を返す処理。例外は確かめられなかったものとして扱う。
 
     .PARAMETER StopProcess
         PID を受け取り、そのプロセスを止める処理。失敗は例外で知らせる。
@@ -95,6 +123,7 @@ function Stop-ListeningService {
         [Parameter(Mandatory)][int]$Port,
         [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
         [Parameter(Mandatory)][scriptblock]$FindOwner,
+        [Parameter(Mandatory)][scriptblock]$IsSuiteOwner,
         [Parameter(Mandatory)][scriptblock]$StopProcess,
         [int]$OwnerAttempts = 20,
         [int]$OwnerIntervalMs = 150,
@@ -119,18 +148,42 @@ function Stop-ListeningService {
         return "failed"
     }
 
-    # 表示用の名前は止める前に読む。止めた後は読めない。
-    $names = @($owners | ForEach-Object {
-        $name = (Get-Process -Id $_ -ErrorAction SilentlyContinue)?.ProcessName
-        "$(if ($name) { $name } else { '(unknown)' }) PID=$_"
-    })
+    $suiteOwners = [System.Collections.Generic.List[int]]::new()
+    $foreignCount = 0
     foreach ($owner in $owners) {
+        $isSuite = $false
+        try {
+            $isSuite = [bool](& $IsSuiteOwner $owner)
+        } catch {
+            # 読めないときも止めない。下の失敗に積む。
+            $null = $_
+        }
+        if ($isSuite) {
+            $suiteOwners.Add($owner)
+            continue
+        }
+        $foreignCount++
+        Add-Failure -List $Failures -Name $Label -Reason "port $Port は $(Format-ProcessLabel -ProcessId $owner) が使っています。Suite のサービスではないので止めません" -Detail @("別のプログラムなら、そのプログラムを止めるか別のポートへ移してから流し直してください。コマンドラインを読めないプロセスも同じ扱いです")
+    }
+    if ($suiteOwners.Count -eq 0) {
+        return "failed"
+    }
+
+    # 表示用の名前は止める前に読む。止めた後は読めない。
+    $names = @($suiteOwners | ForEach-Object { Format-ProcessLabel -ProcessId $_ })
+    foreach ($owner in $suiteOwners) {
         try {
             & $StopProcess $owner
         } catch {
             Add-Failure -List $Failures -Name $Label -Reason "port $Port の PID $owner を止められません: $($_.Exception.Message)"
             return "failed"
         }
+    }
+
+    # 別のプログラムが残っているとポートは閉じないので、待たない。
+    if ($foreignCount -gt 0) {
+        Write-Host "  $Label (port $Port, $($names -join ', ')): 停止" -ForegroundColor Green
+        return "failed"
     }
 
     if (Wait-TcpPortClosed -Address $Address -Port $Port -TimeoutSec $CloseTimeoutSec -ConnectTimeoutMs $ConnectTimeoutMs) {

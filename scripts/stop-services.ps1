@@ -77,6 +77,11 @@ $stopArguments = @{
     Failures         = $failures
     ConnectTimeoutMs = $cfg.ConnectTimeoutMs
     FindOwner        = { param($Port) Find-PortOwner -Port $Port }
+    IsSuiteOwner     = {
+        param($ProcessId)
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
+        return (Test-SuiteServiceProcess -Name $owner.Name -CommandLine $owner.CommandLine -Pattern $cfg.ServiceProcessPattern -Names $cfg.ServiceProcessNames)
+    }
     StopProcess      = { param($ProcessId) Stop-Process -Id $ProcessId -Force -ErrorAction Stop }
 }
 

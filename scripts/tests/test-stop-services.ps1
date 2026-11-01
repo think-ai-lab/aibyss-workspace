@@ -407,7 +407,7 @@ Invoke-TestCase "closed-port-is-already-stopped-without-looking-for-an-owner" {
     $failures = New-FailureList
     $looked = [ref]0
     $outcome = Stop-ListeningService -Label "C2" -Port (New-ReservedTcpPort) -Failures $failures -ConnectTimeoutMs 200 `
-        -FindOwner { $looked.Value++ } -StopProcess { throw "止めない" }
+        -FindOwner { $looked.Value++ } -IsSuiteOwner { throw "確かめない" } -StopProcess { throw "止めない" }
     Assert-Equal "already-stopped" $outcome
     Assert-Equal 0 $looked.Value "閉じていれば持ち主を探さない"
     Assert-Equal 0 $failures.Count
@@ -421,7 +421,7 @@ Invoke-TestCase "open-port-without-an-owner-is-a-failure-not-stopped" {
     $looked = [ref]0
     $stopped = [ref]$false
     $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -OwnerAttempts 3 -OwnerIntervalMs 10 `
-        -FindOwner { $looked.Value++; @() } -StopProcess { $stopped.Value = $true }
+        -FindOwner { $looked.Value++; @() } -IsSuiteOwner { $true } -StopProcess { $stopped.Value = $true }
     Assert-Equal "failed" $outcome
     Assert-Equal 3 $looked.Value "上限まで読み直す"
     Assert-False $stopped.Value
@@ -436,7 +436,7 @@ Invoke-TestCase "owner-found-on-a-later-try-is-stopped" {
     $looked = [ref]0
     $stoppedIds = [System.Collections.Generic.List[int]]::new()
     $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -OwnerIntervalMs 10 `
-        -FindOwner { $looked.Value++; if ($looked.Value -ge 3) { @(4242) } else { @() } } `
+        -FindOwner { $looked.Value++; if ($looked.Value -ge 3) { @(4242) } else { @() } } -IsSuiteOwner { $true } `
         -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId); $listener.Stop() }
     Assert-Equal "stopped" $outcome
     Assert-Equal 3 $looked.Value
@@ -450,7 +450,7 @@ Invoke-TestCase "every-owner-of-the-port-is-stopped" {
     $failures = New-FailureList
     $stoppedIds = [System.Collections.Generic.List[int]]::new()
     $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 `
-        -FindOwner { @(4242, 4243) } -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId); if ($stoppedIds.Count -eq 2) { $listener.Stop() } }
+        -FindOwner { @(4242, 4243) } -IsSuiteOwner { $true } -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId); if ($stoppedIds.Count -eq 2) { $listener.Stop() } }
     Assert-Equal "stopped" $outcome
     Assert-Equal 2 $stoppedIds.Count
 }
@@ -460,7 +460,7 @@ Invoke-TestCase "stop-error-is-a-failure" {
     [void](Start-FakeTcpListener -Port $port)
     $failures = New-FailureList
     $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 `
-        -FindOwner { @(4242) } -StopProcess { throw "access denied" }
+        -FindOwner { @(4242) } -IsSuiteOwner { $true } -StopProcess { throw "access denied" }
     Assert-Equal "failed" $outcome
     Assert-Match $failures[0].Reason '4242'
     Assert-Match $failures[0].Reason 'access denied'
@@ -472,7 +472,7 @@ Invoke-TestCase "port-still-open-after-stopping-is-a-failure" {
     [void](Start-FakeTcpListener -Port $port)
     $failures = New-FailureList
     $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 1 `
-        -FindOwner { @(4242) } -StopProcess { }
+        -FindOwner { @(4242) } -IsSuiteOwner { $true } -StopProcess { }
     Assert-Equal "failed" $outcome
     Assert-Match $failures[0].Reason "1 秒待っても port $port が閉じません"
 }
@@ -484,9 +484,54 @@ Invoke-TestCase "port-still-open-on-a-specific-address-is-a-failure" {
     [void](Start-FakeTcpListener -Port $port -Address "127.0.0.2")
     $failures = New-FailureList
     $outcome = Stop-ListeningService -Label "V2 HUD" -Address "127.0.0.2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 1 `
-        -FindOwner { @(4242) } -StopProcess { }
+        -FindOwner { @(4242) } -IsSuiteOwner { $true } -StopProcess { }
     Assert-Equal "failed" $outcome
     Assert-Match $failures[0].Reason "1 秒待っても port $port が閉じません"
+}
+
+Invoke-TestCase "owner-that-is-not-a-suite-service-is-listed-and-left-alone" {
+    # ポートが同じだけの別のプログラムを止めない。一覧に名前と PID を出す。
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port)
+    $failures = New-FailureList
+    $askedIds = [System.Collections.Generic.List[int]]::new()
+    $stopCalled = [ref]$false
+    $outcome = Stop-ListeningService -Label "V2 HUD" -Port $port -Failures $failures -ConnectTimeoutMs 200 `
+        -FindOwner { @(4242) } -IsSuiteOwner { param($ProcessId) $askedIds.Add($ProcessId); $false } -StopProcess { $stopCalled.Value = $true }
+    Assert-Equal "failed" $outcome
+    Assert-Equal 4242 $askedIds[0] "持ち主の PID を確かめる"
+    Assert-False $stopCalled.Value
+    Assert-Equal "V2 HUD" $failures[0].Name
+    Assert-Match $failures[0].Reason "port $port は .* PID=4242 が使っています。Suite のサービスではないので止めません"
+}
+
+Invoke-TestCase "owner-that-cannot-be-checked-is-left-alone" {
+    # WMI の失敗など。Suite のサービスだと確かめられないものを止めない。
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port)
+    $failures = New-FailureList
+    $stopCalled = [ref]$false
+    $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 `
+        -FindOwner { @(4242) } -IsSuiteOwner { throw "WMI が読めません" } -StopProcess { $stopCalled.Value = $true }
+    Assert-Equal "failed" $outcome
+    Assert-False $stopCalled.Value
+    Assert-Match $failures[0].Reason "Suite のサービスではないので止めません"
+}
+
+Invoke-TestCase "only-the-suite-owner-of-a-shared-port-is-stopped" {
+    # 別のプログラムが残るのでポートは閉じない。閉じるのを待たずに失敗を返す。
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port)
+    $failures = New-FailureList
+    $stoppedIds = [System.Collections.Generic.List[int]]::new()
+    $started = Get-Date
+    $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 30 `
+        -FindOwner { @(4242, 4243) } -IsSuiteOwner { param($ProcessId) $ProcessId -eq 4242 } -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) }
+    Assert-Equal "failed" $outcome
+    Assert-Equal "4242" ($stoppedIds -join ",")
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason "PID=4243 が使っています"
+    Assert-True (((Get-Date) - $started).TotalSeconds -lt 20) "閉じるのを待たない"
 }
 
 # ─── サービスのプロセスの見分け方 ─────────────────────────────
@@ -699,6 +744,34 @@ Invoke-TestCase "a-real-listener-is-really-stopped" {
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
     Assert-Match $run.Text "C2 \(dev\) \(port $($child.Port), pwsh PID=$($child.Process.Id)\): 停止"
     Assert-False (Test-TcpPort -Port $child.Port -TimeoutMs 300)
+}
+
+Invoke-TestCase "a-program-that-is-not-a-suite-service-keeps-running" {
+    # ポートが同じだけの別のプログラムを止めない。緑にもしない。
+    foreach ($case in @(@{ Key = "C2Dev"; Label = "C2 \(dev\)" }, @{ Key = "V2"; Label = "V2 HUD" }, @{ Key = "Irodori"; Label = "irodori-TTS" })) {
+        $other = Start-DisposableListener
+        $fixture = New-StopFixture -Ports @{ $case.Key = $other.Port }
+        $run = Invoke-StopServices -Fixture $fixture
+        Assert-Equal 1 $run.ExitCode "$($case.Key) $($run.Text)"
+        Assert-Match $run.Text "\[FAIL\] $($case.Label): port $($other.Port) は pwsh PID=$($other.Process.Id) が使っています。Suite のサービスではないので止めません"
+        Assert-NotMatch $run.Text '停止完了'
+        Assert-False $other.Process.HasExited "別のプログラムは動いたまま: $($case.Key)"
+        Assert-True (Test-TcpPort -Port $other.Port -TimeoutMs 300)
+        $other.Process.Kill()
+    }
+}
+
+Invoke-TestCase "a-matching-command-line-under-another-name-keeps-running" {
+    # 名前でも絞る。検索語に同じ文字列を含むシェルを止めない。
+    $other = Start-DisposableListener
+    $fixture = New-StopFixture -Ports @{ C2Dev = $other.Port } -Services @($other)
+    $overrides = Get-Content -LiteralPath $fixture.OverridesPath -Raw | ConvertFrom-Json -AsHashtable
+    $overrides["service_process_names"] = @("python.exe")
+    $overrides | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $fixture.OverridesPath -Encoding UTF8
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text "\[FAIL\] C2 \(dev\): port $($other.Port) は pwsh PID=$($other.Process.Id) が使っています"
+    Assert-False $other.Process.HasExited
 }
 
 Invoke-TestCase "closed-connections-on-the-port-do-not-get-in-the-way" {
