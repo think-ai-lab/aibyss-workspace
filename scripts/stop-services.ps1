@@ -55,28 +55,26 @@ function Find-PortOwner {
     .DESCRIPTION
         生死の判定には使わない。誰を止めるかを探すためだけに読む。
         WHY: -State Listen では探さない。この条件だと listener を返さない環境がある（State が空のまま返り、
-        条件に一致しない）。相手のない行（RemotePort が 0）を待ち受けの行として扱い、bind だけの行は外す。
+        条件に一致しない）。行の選び方は lib/stop.ps1 の Select-PortOwnerId を参照。
 
     .PARAMETER Port
         ポート。
 
+    .PARAMETER Address
+        接続で確かめたアドレス。
+
     .OUTPUTS
         PID の配列（見つからなければ空）
     #>
-    param([Parameter(Mandatory)][int]$Port)
+    param([Parameter(Mandatory)][int]$Port, [string]$Address = "")
 
-    return @(
-        Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue |
-            Where-Object { $_.RemotePort -eq 0 -and "$($_.State)" -ne "Bound" } |
-            ForEach-Object { [int]$_.OwningProcess } |
-            Select-Object -Unique
-    )
+    return @(Select-PortOwnerId -Rows @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue) -Address $Address)
 }
 
 $stopArguments = @{
     Failures         = $failures
     ConnectTimeoutMs = $cfg.ConnectTimeoutMs
-    FindOwner        = { param($Port) Find-PortOwner -Port $Port }
+    FindOwner        = { param($Port, $Address) Find-PortOwner -Port $Port -Address $Address }
     IsSuiteOwner     = {
         param($ProcessId)
         $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop

@@ -534,6 +534,42 @@ Invoke-TestCase "only-the-suite-owner-of-a-shared-port-is-stopped" {
     Assert-True (((Get-Date) - $started).TotalSeconds -lt 20) "閉じるのを待たない"
 }
 
+Invoke-TestCase "find-owner-receives-the-address" {
+    # 接続で確かめたアドレスの持ち主を探す。別のアドレスの同じポートを巻き込まないように。
+    $port = Get-FreeTcpPort
+    [void](Start-FakeTcpListener -Port $port -Address "127.0.0.2")
+    $failures = New-FailureList
+    $received = [ref]""
+    $outcome = Stop-ListeningService -Label "V2 HUD" -Address "127.0.0.2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -OwnerAttempts 1 `
+        -FindOwner { param($Port, $Address) $received.Value = "${Address}:$Port"; @() } -IsSuiteOwner { $true } -StopProcess { }
+    Assert-Equal "failed" $outcome
+    Assert-Equal "127.0.0.2:$port" $received.Value
+}
+
+# ─── 持ち主の行の選び方 ───────────────────────────────────────
+
+Invoke-TestCase "owner-rows-are-narrowed-to-the-address" {
+    # 一覧の行は Get-NetTCPConnection と同じ形。State が空の環境があるので、空の行も待ち受けとして読む。
+    $rows = @(
+        [pscustomobject]@{ LocalAddress = "127.0.0.1"; RemotePort = 0; State = "Listen"; OwningProcess = 11 },
+        [pscustomobject]@{ LocalAddress = "127.0.0.2"; RemotePort = 0; State = "Listen"; OwningProcess = 12 },
+        [pscustomobject]@{ LocalAddress = "0.0.0.0"; RemotePort = 0; State = ""; OwningProcess = 13 },
+        [pscustomobject]@{ LocalAddress = "::"; RemotePort = 0; State = ""; OwningProcess = 14 },
+        [pscustomobject]@{ LocalAddress = "::1"; RemotePort = 0; State = "Listen"; OwningProcess = 15 },
+        # 接続の行と bind だけの行は待ち受けではない。
+        [pscustomobject]@{ LocalAddress = "127.0.0.1"; RemotePort = 50000; State = "Established"; OwningProcess = 16 },
+        [pscustomobject]@{ LocalAddress = "127.0.0.1"; RemotePort = 50001; State = "TimeWait"; OwningProcess = 0 },
+        [pscustomobject]@{ LocalAddress = "127.0.0.1"; RemotePort = 0; State = "Bound"; OwningProcess = 17 }
+    )
+    Assert-Equal "11,13,14" (@(Select-PortOwnerId -Rows $rows -Address "127.0.0.1") -join ",")
+    Assert-Equal "12,13,14" (@(Select-PortOwnerId -Rows $rows -Address "127.0.0.2") -join ",")
+    Assert-Equal "11,13,14" (@(Select-PortOwnerId -Rows $rows -Address "127.1") -join ",") "別の書き方でも同じアドレスとして比べる"
+    # 名前は一覧の行と比べられないので絞らない。
+    Assert-Equal "11,12,13,14,15" (@(Select-PortOwnerId -Rows $rows -Address "hud.example") -join ",")
+    Assert-Equal "11,12,13,14,15" (@(Select-PortOwnerId -Rows $rows) -join ",")
+    Assert-Equal 0 @(Select-PortOwnerId -Rows @() -Address "127.0.0.1").Count
+}
+
 # ─── サービスのプロセスの見分け方 ─────────────────────────────
 
 Invoke-TestCase "default-service-pattern-matches-the-real-shapes" {
@@ -803,6 +839,22 @@ Invoke-TestCase "v2-on-a-specific-nic-is-stopped" {
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
     Assert-Match $run.Text "V2 HUD \(port $($child.Port), pwsh PID=$($child.Process.Id)\): 停止"
+}
+
+Invoke-TestCase "only-the-owner-on-the-address-is-stopped" {
+    # V2 が特定の NIC で待ち受けているとき、同じポートの 127.0.0.1 のプログラムは V2 と関係がない。止めないし、
+    # V2 の停止を失敗にもしない。
+    $port = Get-FreeTcpPort
+    $v2 = Start-DisposableListener -Address "127.0.0.2" -Port $port
+    $bystander = Start-DisposableListener -Address "127.0.0.1" -Port $port
+    $fixture = New-StopFixture -Ports @{ V2 = $port } -V2EnvLines @("V2_HUD_HOST=127.0.0.2") -Services @($v2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-True ($v2.Process.WaitForExit(5000)) "指定のアドレスの V2 は止まる"
+    Assert-Match $run.Text "V2 HUD \(port $port, pwsh PID=$($v2.Process.Id)\): 停止"
+    Assert-False $bystander.Process.HasExited "別のアドレスのプログラムは動いたまま"
+    Assert-True (Test-TcpPort -Address "127.0.0.1" -Port $port -TimeoutMs 300)
+    Assert-NotMatch $run.Text "PID=$($bystander.Process.Id)"
 }
 
 Invoke-TestCase "v2-of-both-modes-is-stopped" {

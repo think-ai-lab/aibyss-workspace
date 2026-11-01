@@ -45,6 +45,45 @@ function Wait-TcpPortClosed {
     return $false
 }
 
+function Select-PortOwnerId {
+    <#
+    .SYNOPSIS
+        ポートの一覧の行から、指定のアドレスで待ち受けているプロセスの PID を選ぶ。
+
+    .DESCRIPTION
+        相手のない行（RemotePort が 0）を待ち受けの行として扱い、bind だけの行は外す。
+        WHY: State が Listen かどうかでは選ばない。listener の行の State が空のまま返る環境がある。
+
+        LocalAddress が指定のアドレスか全 NIC（0.0.0.0, ::）の行だけを選ぶ。
+        WHY: V2 が特定の NIC で待ち受けているとき、同じポートの別のアドレスのプログラムは V2 と関係がない。
+        ポート番号だけで選ぶと、止めるか、関係のない行が V2 の停止を失敗にしてしまう。
+        指定が名前（hud.example など）のときは、一覧の行と比べられないので絞らない。
+
+    .PARAMETER Rows
+        ポートの一覧の行（LocalAddress, RemotePort, State, OwningProcess を持つもの）。
+
+    .PARAMETER Address
+        接続で確かめたアドレス。
+
+    .OUTPUTS
+        PID の配列（同じ PID は 1 回だけ。見つからなければ空）
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Rows = @(),
+        [string]$Address = ""
+    )
+
+    $parsed = $null
+    $addresses = if ([System.Net.IPAddress]::TryParse($Address, [ref]$parsed)) { @($parsed.ToString(), "0.0.0.0", "::") } else { $null }
+    return @(
+        $Rows |
+            Where-Object { $_.RemotePort -eq 0 -and "$($_.State)" -ne "Bound" } |
+            Where-Object { $null -eq $addresses -or $_.LocalAddress -in $addresses } |
+            ForEach-Object { [int]$_.OwningProcess } |
+            Select-Object -Unique
+    )
+}
+
 function Format-ProcessLabel {
     <#
     .SYNOPSIS
@@ -94,7 +133,7 @@ function Stop-ListeningService {
         失敗を積む一覧。
 
     .PARAMETER FindOwner
-        ポートを受け取り、待ち受けているプロセスの PID の配列を返す処理。
+        ポートとアドレスを受け取り、待ち受けているプロセスの PID の配列を返す処理。
 
     .PARAMETER IsSuiteOwner
         PID を受け取り、そのプロセスが Suite のサービスなら真を返す処理。例外は確かめられなかったものとして扱う。
@@ -138,7 +177,7 @@ function Stop-ListeningService {
 
     $owners = @()
     for ($attempt = 1; $attempt -le $OwnerAttempts -and $owners.Count -eq 0; $attempt++) {
-        $owners = @(& $FindOwner $Port)
+        $owners = @(& $FindOwner $Port $Address)
         if ($owners.Count -eq 0 -and $attempt -lt $OwnerAttempts) {
             Start-Sleep -Milliseconds $OwnerIntervalMs
         }
