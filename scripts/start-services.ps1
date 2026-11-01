@@ -35,7 +35,7 @@ $cfg = Get-SuiteConfig -ScriptsDir $PSScriptRoot -OverridesPath $OverridesPath
 $failures = New-FailureList
 
 # ── モード別の期待ポート / スクリプト名 ──
-$RunScript = if ($Mode -eq "dev") { "run_dev.ps1" } else { "run_prod.ps1" }
+$RunScript = Get-RunScriptName -Mode $Mode
 $ModeEnvFile = if ($Mode -eq "dev") { ".env.dev" } else { ".env" }
 $C2Port = if ($Mode -eq "dev") { $cfg.Ports.C2Dev } else { $cfg.Ports.C2Prod }
 
@@ -70,10 +70,6 @@ function Start-ServiceWindow {
     .SYNOPSIS
         別 PowerShell ウィンドウでサービス起動スクリプトを実行する。
 
-    .DESCRIPTION
-        -ExecutionPolicy Bypass を必ず指定して、別ウィンドウ側の ExecutionPolicy が Restricted でも
-        起動できるようにする。※ Bypass は子プロセスに限定 (system level の policy は変更しない)。
-
     .PARAMETER WindowTitle
         ウィンドウのタイトル。stop-services.ps1 はこのタイトルで窓を見つける。
 
@@ -84,12 +80,7 @@ function Start-ServiceWindow {
         [string]$WindowTitle,
         [string]$ScriptPath
     )
-    $shellArgs = @(
-        "-NoExit",
-        "-ExecutionPolicy", "Bypass",
-        "-Command",
-        "`$Host.UI.RawUI.WindowTitle = '$WindowTitle'; & '$ScriptPath'"
-    )
+    $shellArgs = Get-ServiceWindowArgument -WindowTitle $WindowTitle -ScriptPath $ScriptPath
     Start-Process $PwshPath -ArgumentList $shellArgs | Out-Null
 }
 
@@ -160,7 +151,7 @@ if (-not $NoVoicevox) {
 if ($Irodori) {
     Write-Host "[irodori-TTS] サイドカーを別ウィンドウで起動 (opt-in)..." -ForegroundColor Yellow
     $irodoriScript = Join-Path $cfg.L2Dir "scripts\run_irodori_sidecar.ps1"
-    [void](Invoke-HttpServiceStep -Name "irodori-TTS" -Port $cfg.Ports.Irodori -Failures $failures `
+    [void](Invoke-HttpServiceStep -Name "irodori-TTS" -Port $cfg.Ports.Irodori -Failures $failures -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $irodoriScript)) `
         -RequiredPaths @($irodoriScript) -WaitSec $cfg.WaitSec.Irodori -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
         -StartAction { Start-ServiceWindow -WindowTitle "aibyss-irodori-$Mode" -ScriptPath $irodoriScript })
 } else {
@@ -171,7 +162,7 @@ if ($Irodori) {
 
 Write-Host "[3/4] C2 ($Mode, port $C2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $c2ScriptPath = Join-Path $cfg.C2Dir "scripts\$RunScript"
-$c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode $Mode) `
+$c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode $Mode) -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $c2ScriptPath)) `
     -RequiredPaths @($c2ScriptPath, (Join-Path $cfg.C2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.C2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
     -StartAction { Start-ServiceWindow -WindowTitle "aibyss-c2-$Mode" -ScriptPath $c2ScriptPath }
 if ($c2Step.Outcome -in @("running", "started")) {
@@ -187,7 +178,7 @@ if ($V2Endpoint.HostProblem) {
     Add-Failure -List $failures -Name "V2" -Reason $V2Endpoint.HostProblem
     $v2Step = [pscustomobject]@{ Outcome = "failed"; Health = $null }
 } else {
-    $v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) `
+    $v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $v2ScriptPath)) `
         -RequiredPaths @($v2ScriptPath, (Join-Path $cfg.V2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.V2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
         -StartAction { Start-ServiceWindow -WindowTitle "aibyss-v2-$Mode" -ScriptPath $v2ScriptPath }
 }

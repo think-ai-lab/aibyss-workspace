@@ -15,6 +15,63 @@ function Write-DryRunLine {
     Write-Host "  [dry-run] $Message" -ForegroundColor Magenta
 }
 
+function Get-RunScriptName {
+    <#
+    .SYNOPSIS
+        モードごとの run スクリプトの名前を返す。
+
+    .PARAMETER Mode
+        dev または prod。
+
+    .OUTPUTS
+        string
+    #>
+    param([Parameter(Mandatory)][ValidateSet("dev", "prod")][string]$Mode)
+
+    if ($Mode -eq "dev") {
+        return "run_dev.ps1"
+    }
+    return "run_prod.ps1"
+}
+
+function Get-ServiceWindowArgument {
+    <#
+    .SYNOPSIS
+        サービスの窓を開く pwsh の引数を組み立てる。
+
+    .DESCRIPTION
+        -NoExit は、窓の中のエラーを読めるように終わっても閉じないため。
+
+        -ExecutionPolicy Bypass は、別の窓の ExecutionPolicy が Restricted でも起動できるようにするため
+        （その子プロセスだけに効き、システムの設定は変えない）。
+
+        -EncodedCommand で渡す。
+        WHY: Start-Process は引数を空白でつなぐだけで、-Command の文字列は窓の pwsh が読み直す。連続した空白が
+        1 つに潰れ、' を含むパスは構文エラーになり、窓の中で落ちるだけで原因が見えない。Base64 には空白も
+        記号も含まれないので、パスがそのまま届く。
+
+    .PARAMETER WindowTitle
+        窓のタイトル。stop-services.ps1 はこのタイトルで窓を見つける。
+
+    .PARAMETER ScriptPath
+        窓で実行するスクリプト。
+
+    .OUTPUTS
+        string の配列
+    #>
+    param(
+        [Parameter(Mandatory)][string]$WindowTitle,
+        [Parameter(Mandatory)][string]$ScriptPath
+    )
+
+    # WHY: PowerShell は ' だけでなく ’ なども引用符として読むので、' の置き換えだけでは足りない。
+    $title = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($WindowTitle)
+    $path = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($ScriptPath)
+    $command = "`$Host.UI.RawUI.WindowTitle = '$title'; & '$path'"
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
+    return @("-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded)
+}
+
 function Invoke-HttpServiceStep {
     <#
     .SYNOPSIS
@@ -59,6 +116,9 @@ function Invoke-HttpServiceStep {
     .PARAMETER ExpectedStream
         そのモードで読むはずのストリーム。イベントを読まないサービス（irodori）には渡さない。
 
+    .PARAMETER ScriptLabel
+        窓で開くスクリプトの相対名。-DryRun の表示に使う。
+
     .PARAMETER DryRun
         窓を開かず、判定だけを出す。
 
@@ -76,6 +136,7 @@ function Invoke-HttpServiceStep {
         [int]$WaitSec = 60,
         [int]$ConnectTimeoutMs = 1000,
         [string]$ExpectedStream = "",
+        [string]$ScriptLabel = "",
         [switch]$DryRun
     )
 
@@ -109,7 +170,8 @@ function Invoke-HttpServiceStep {
     }
 
     if ($DryRun) {
-        Write-DryRunLine "$Name の窓を開き、/health が 200 になるまで最大 $WaitSec 秒待ちます (port $Port)"
+        $opening = if ($ScriptLabel) { "$ScriptLabel を流して、" } else { "" }
+        Write-DryRunLine "$Name の窓を開き、$opening/health が 200 になるまで最大 $WaitSec 秒待ちます (port $Port)"
         $note = @(Get-ExcludedPortNote -Port $Port)
         if ($note.Count -gt 0) {
             Add-Failure -List $Failures -Name $Name -Reason "起動しても bind できません" -Detail $note

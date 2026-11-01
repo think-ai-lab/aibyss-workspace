@@ -219,6 +219,20 @@ Invoke-TestCase "dry-run-nothing-running-says-what-it-would-do" {
     Assert-NoDockerChange -Run $run
 }
 
+Invoke-TestCase "dry-run-names-the-script-of-the-mode" {
+    # モードと起動スクリプトの対応を取り違えると、本番なのに dev のストリームを読む窓を開いてしまう。
+    foreach ($mode in @("dev", "prod")) {
+        $fixture = New-StartFixture
+        Start-HealthyServices -Fixture $fixture -SkipC2 -SkipV2
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", $mode, "-DryRun", "-Irodori")
+        Assert-Equal 0 $run.ExitCode $run.Text
+        Assert-Match $run.Text "\[dry-run\] C2 の窓を開き、aibyss-coral-chronicle\\scripts\\run_$mode\.ps1 を流して"
+        Assert-Match $run.Text "\[dry-run\] V2 の窓を開き、aibyss-nautilus-v2\\scripts\\run_$mode\.ps1 を流して"
+        Assert-Match $run.Text '\[dry-run\] irodori-TTS の窓を開き、aibyss-lab-lounge\\scripts\\run_irodori_sidecar\.ps1 を流して'
+        Assert-NotMatch $run.Text ([regex]::Escape($fixture.RepoRoot)) "手元のパスを出さない"
+    }
+}
+
 Invoke-TestCase "dry-run-irodori-is-opt-in" {
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture

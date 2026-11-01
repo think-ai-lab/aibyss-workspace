@@ -247,6 +247,88 @@ Invoke-TestCase "step-dry-run-reports-an-excluded-port" {
     Assert-Match $failures[0].Reason 'bind'
 }
 
+Invoke-TestCase "step-dry-run-names-the-script-it-would-open" {
+    [void](Use-FakeTools)
+    $failures = New-FailureList
+    $text = Invoke-HttpServiceStep -Name "C2" -Port (Get-FreeTcpPort) -Failures $failures -ConnectTimeoutMs 200 -DryRun -ScriptLabel "aibyss-coral-chronicle\scripts\run_prod.ps1" -StartAction { } 6>&1 | Out-String
+    Assert-Match $text '\[dry-run\] C2 の窓を開き、aibyss-coral-chronicle\\scripts\\run_prod\.ps1 を流して'
+}
+
+# ─── 窓の引数 ─────────────────────────────────────────────────
+
+function ConvertFrom-WindowArgument {
+    <#
+    .SYNOPSIS
+        窓の引数の -EncodedCommand を、窓の pwsh が読むのと同じ形へ戻す。
+
+    .PARAMETER Arguments
+        Get-ServiceWindowArgument の結果。
+
+    .OUTPUTS
+        string
+    #>
+    param([string[]]$Arguments)
+    $index = [array]::IndexOf($Arguments, "-EncodedCommand")
+    Assert-True ($index -ge 0) "-EncodedCommand がありません: $($Arguments -join ' ')"
+    return [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Arguments[$index + 1]))
+}
+
+function Get-QuotedStringValue {
+    <#
+    .SYNOPSIS
+        コマンドの文字列を構文解析し、シングルクォートの文字列の値を順に返す。
+
+    .DESCRIPTION
+        WHY: 文字列の比較だけだと、窓の pwsh が読んだときに壊れていても気づけない。実際の構文解析にかける。
+
+    .PARAMETER Command
+        コマンドの文字列。
+
+    .OUTPUTS
+        string の配列
+    #>
+    param([string]$Command)
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Command, [ref]$tokens, [ref]$errors)
+    Assert-Equal 0 @($errors).Count "構文エラー: $Command"
+    return @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.StringConstantType -eq "SingleQuoted" }, $true) | ForEach-Object { $_.Value })
+}
+
+Invoke-TestCase "run-script-follows-the-mode" {
+    Assert-Equal "run_dev.ps1" (Get-RunScriptName -Mode "dev")
+    Assert-Equal "run_prod.ps1" (Get-RunScriptName -Mode "prod")
+}
+
+Invoke-TestCase "window-stays-open-with-the-title-and-the-script" {
+    $arguments = @(Get-ServiceWindowArgument -WindowTitle "aibyss-c2-dev" -ScriptPath "C:\repos\c2\scripts\run_dev.ps1")
+    # 窓の中のエラーを読めるよう、終わっても閉じない。
+    Assert-True ($arguments -contains "-NoExit")
+    Assert-True ($arguments -notcontains "-Command") "空白の連結で壊れる形に戻さない"
+    Assert-Equal "Bypass" $arguments[[array]::IndexOf($arguments, "-ExecutionPolicy") + 1]
+
+    $values = @(Get-QuotedStringValue -Command (ConvertFrom-WindowArgument -Arguments $arguments))
+    Assert-Equal "aibyss-c2-dev" $values[0] "stop-services はこのタイトルで窓を見つける"
+    Assert-Equal "C:\repos\c2\scripts\run_dev.ps1" $values[1]
+}
+
+Invoke-TestCase "window-survives-quotes-and-repeated-spaces" {
+    foreach ($path in @(
+        "C:\Users\O'Neil\repos\run_dev.ps1",
+        "C:\two  spaces\run_dev.ps1",
+        "C:\日本語 の  パス\it's  both\run_prod.ps1",
+        "C:\curly$([char]0x2019)quote\run_dev.ps1"
+    )) {
+        $arguments = @(Get-ServiceWindowArgument -WindowTitle "aibyss-v2-dev" -ScriptPath $path)
+        $values = @(Get-QuotedStringValue -Command (ConvertFrom-WindowArgument -Arguments $arguments))
+        Assert-Equal $path $values[1] "そのまま届く"
+        # Start-Process は引数を空白でつなぐだけなので、どの引数にも空白を含めない。
+        foreach ($argument in $arguments) {
+            Assert-NotMatch $argument '\s' "空白を含む引数: $argument"
+        }
+    }
+}
+
 # ─── Invoke-VoicevoxStep ──────────────────────────────────────
 
 $pinnedImage = "voicevox/voicevox_engine:cpu-0.26.0"
