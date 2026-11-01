@@ -231,8 +231,9 @@ HUD は認証がないので、既定では同じ機械からしか見えませ�
 ```powershell
 .\scripts\smoke-real-e2e.ps1              # ダミーモード（API キー不要、課金なし）
 .\scripts\smoke-real-e2e.ps1 -Mode real   # real STT + LLM + TTS
-.\scripts\smoke-grounded-e2e.ps1          # RAG の on / off（real LLM を呼ぶので課金あり）
 ```
+
+`smoke-grounded-e2e.ps1` は今は使えません。今の L2 が `llm.final` に RAG の結果を載せず `retrieval.json` も書かないので、LLM を呼ぶ前に理由を出して `exit 1` で止まります。
 
 C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 は `http://127.0.0.1:8101`、ストリームは `aibyss:events-dev`）で、発話は本番の正史に残りません。本番へ流すときは、向き先を明示して `-AllowProd` を付けます。
 

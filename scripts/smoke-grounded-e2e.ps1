@@ -1,9 +1,13 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    A.I.byss Suite — Grounded E2E スモークテスト
+    A.I.byss Suite — Grounded E2E スモークテスト（今は止めています）
 
 .DESCRIPTION
+    【今は使えません】
+    今の L2 は llm.final に rag_* を載せず retrieval.json も書かないので、下の完了条件は健全な環境でも満たせない。
+    向き先の確認の直後で理由を出し、LLM を呼ばずに exit 1 で止まる。以降の説明は、止める処理を外したときの動きである。
+
     Redis / C2 / V2 が起動済みの状態で、
     RAG on/off の両方を実行して G-E2E-1〜G-E2E-4 の完了条件を確認する。
     既定の向き先は dev で、本番の正史を汚さない。
@@ -57,7 +61,8 @@
     .\scripts\smoke-grounded-e2e.ps1
 
 .NOTES
-    終了コード: 0 = PASS / 1 = FAIL / 2 = 本番への実行を拒否
+    終了コード: 1 = 止めている（今は常にこれ）/ 2 = 本番への実行を拒否
+    止める処理を外すと: 0 = PASS / 1 = FAIL / 2 = 本番への実行を拒否
     詳細は docs/plan/grounded-e2e.md を参照。
 #>
 
@@ -176,6 +181,14 @@ if ($refusal) {
     exit 2
 }
 Write-Ok "向き先: C2=$C2Url / stream=$StreamKey"
+
+# WHY: 今の L2 は llm.final に rag_* を載せず retrieval.json も書かないので、下の判定は健全な環境でも必ず FAIL する。
+#      real LLM を 2 回呼んで課金してから赤くなるので、呼ぶ前に止める。作り直すか廃止するかが決まるまでの形で、
+#      本体のコードは戻せるように残してある。
+#      L2 が RAG の結果を llm.final に載せるようになったら、次の 2 行を外す。
+#      戻すときは、L2 が実際に出す payload を固定する回帰テストを先に足す（偽の応答だけで緑にしないため）。
+Write-Fail "このスモークは今は使えません。今の L2 は llm.final に RAG の結果を載せず retrieval.json も書かないので、健全な環境でも必ず FAIL します。LLM は呼んでいません。"
+exit 1
 
 # L2 ディレクトリ
 $resolvedL2 = Resolve-Path $L2Dir -ErrorAction SilentlyContinue

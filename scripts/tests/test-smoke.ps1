@@ -12,7 +12,7 @@ $script:GroundedSmoke = Join-Path $script:ScriptsDir "smoke-grounded-e2e.ps1"
 $script:CapturedEnv = @(
     "REDIS_STREAM_KEY", "L2_OBS_WS_URL", "L2_C2_URL", "L2_C2_URL_READONLY",
     "LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2",
-    "L2_USE_REAL_LLM", "L2_USE_REAL_STT", "L2_USE_REAL_TTS", "L2_ENABLE_RAG", "L2_DEBUG_LOG_DIR",
+    "L2_USE_REAL_LLM", "L2_USE_REAL_STT", "L2_USE_REAL_TTS",
     "ANTHROPIC_BASE_URL", "ANTHROPIC_API_URL", "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_BASE_URL", "OPENAI_API_BASE", "GOOGLE_GEMINI_BASE_URL"
 )
@@ -34,14 +34,11 @@ function New-Event {
     .PARAMETER Links
         links。
 
-    .PARAMETER Payload
-        payload。
-
     .OUTPUTS
         hashtable
     #>
-    param([string]$Type, [int]$Index, [string]$EventId = "", [string[]]$Links = @(), [hashtable]$Payload = @{})
-    $event = @{ type = $Type; stream_idx = $Index; event_id = $(if ($EventId) { $EventId } else { "$Type-$Index" }); payload = $Payload }
+    param([string]$Type, [int]$Index, [string]$EventId = "", [string[]]$Links = @())
+    $event = @{ type = $Type; stream_idx = $Index; event_id = $(if ($EventId) { $EventId } else { "$Type-$Index" }); payload = @{} }
     if ($Links.Count -gt 0) {
         $event["links"] = $Links
     }
@@ -53,17 +50,13 @@ function Get-GoodEvents {
     .SYNOPSIS
         正しい 1 往復の timeline を返す（補助イベントと、bubble 由来の hud.caption も含む）。
 
-    .PARAMETER Payload
-        llm.final の payload。
-
     .OUTPUTS
         hashtable の配列
     #>
-    param([hashtable]$Payload = @{})
     return @(
         (New-Event "utterance.final" 0),
         (New-Event "bubble.update" 1 -EventId "bubble-1"),
-        (New-Event "llm.final" 2 -Payload $Payload),
+        (New-Event "llm.final" 2),
         (New-Event "tts.done" 3 -EventId "tts-1"),
         (New-Event "hud.caption" 4 -Links @("tts-1")),
         (New-Event "hud.caption" 5 -Links @("bubble-1")),
@@ -531,53 +524,26 @@ Invoke-TestCase "real-restores-the-shell-after-failure" {
 
 # ─── smoke-grounded-e2e.ps1 全体 ──────────────────────────────
 
-$script:OffPayload = @{ rag_used = $false; answer_mode = "fallback" }
-$script:OnPayload = @{ rag_used = $true; answer_mode = "grounded"; retrieval_latency_ms = 12; retrieved_doc_count = 2; retrieved_doc_ids = @("a", "b") }
+# 今の L2 では必ず FAIL するので、向き先の確認の直後で止めている。本体の判定のテストは、L2 が実際に出す payload を
+# 固定する回帰テストと一緒に戻す（偽の応答だけで緑にすると、L2 が出せない判定の壊れを検知できない）。
 
 function New-GroundedFixture {
     <#
     .SYNOPSIS
-        Grounded の smoke の偽の環境を用意する。
+        Grounded の smoke の前提が全部揃った偽の環境を用意する。
 
-    .PARAMETER OnPayload
-        RAG on の llm.final の payload。
-
-    .PARAMETER Artifacts
-        偽のエミッタが書く debug artifacts の名前。
+    .DESCRIPTION
+        鍵も index もあり C2 も V2 も正常なので、止める処理がなければエミッタ（real LLM）まで進む。
 
     .OUTPUTS
-        PSCustomObject（Dir, L2Dir, C2Url, V2Url, Scenario, Environment）
+        New-SmokeFixture の結果
     #>
-    param(
-        [hashtable]$OnPayload = $script:OnPayload,
-        [string[]]$Artifacts = @("stt_output.json", "llm_prompt.txt", "llm_response.txt")
-    )
-
-    $files = @(foreach ($name in $Artifacts) { @{ dir_env = "L2_DEBUG_LOG_DIR"; name = $name; content = "{}" } })
-    $files += @{ dir_env = "L2_DEBUG_LOG_DIR"; name = "retrieval.json"; content = '{"rag_enabled":true,"results":[{"doc_id":"a"}]}' }
-    $fixture = New-SmokeFixture -UvRules @(@{ match = "lab_lounge\.emitter"; exit = 0; write_files = $files }) -EnvLines @("OPENAI_API_KEY=dummy-for-test")
-
-    # debug artifacts の一時ディレクトリも、テストの置き場の中へ入れる。
-    $tempDir = Join-Path $fixture.Dir "temp"
-    New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-    $fixture.Environment["TEMP"] = $tempDir
-    $fixture.Environment["TMP"] = $tempDir
-
+    $fixture = New-SmokeFixture -EnvLines @("OPENAI_API_KEY=dummy-for-test")
     $index = Join-Path (Join-Path $fixture.L2Dir "data") "index"
     New-Item -ItemType Directory -Force -Path $index | Out-Null
     foreach ($name in @("chunks.json", "embeddings.npy")) {
         Set-Content -LiteralPath (Join-Path $index $name) -Value "x" -Encoding UTF8
     }
-
-    # stream_id で RAG off と on の応答を分ける。
-    $c2 = Start-FakeHttpServer -Routes @{
-        "/health"   = @{ Status = 200; Body = '{"status":"ok","last_read_age_sec":0.5}' }
-        "/timeline" = @(
-            @{ Query = "grounded-off"; Status = 200; Body = (ConvertTo-TimelineBody -Events (Get-GoodEvents -Payload $script:OffPayload)) },
-            @{ Query = "grounded-on"; Status = 200; Body = (ConvertTo-TimelineBody -Events (Get-GoodEvents -Payload $OnPayload)) }
-        )
-    }
-    $fixture.C2Url = $c2.Url
     return $fixture
 }
 
@@ -606,28 +572,25 @@ Invoke-TestCase "grounded-defaults-point-at-dev" {
     Assert-Equal "aibyss:events-dev" (Get-ParamDefault -Path $script:GroundedSmoke -Name "StreamKey")
 }
 
-Invoke-TestCase "grounded-good-run-passes-and-isolates-the-emitter" {
+Invoke-TestCase "grounded-stops-before-the-paid-emitter" {
     $fixture = New-GroundedFixture
     $run = Invoke-GroundedSmoke -Fixture $fixture
-    Assert-Equal 0 $run.ExitCode $run.Text
-    Assert-NotMatch $run.Text 'dummy-for-test' "鍵の値を出さない"
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] このスモークは今は使えません'
+    Assert-Match $run.Text 'retrieval\.json' "理由を出す"
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "real LLM を呼ばない"
+}
 
-    $calls = @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "uv")
-    Assert-Equal 2 $calls.Count "RAG off と on の 2 回"
-    foreach ($call in $calls) {
-        Assert-Match $call.joined '^run --frozen --all-extras python -m lab_lounge\.emitter '
-        Assert-Equal "aibyss:events-dev" $call.env.REDIS_STREAM_KEY
-        Assert-True ($null -ne $call.env.L2_OBS_WS_URL -and $call.env.L2_OBS_WS_URL -eq "") "OBS は空文字で渡す"
-        Assert-Equal "false" $call.env.LANGSMITH_TRACING
-        Assert-Equal "true" $call.env.L2_USE_REAL_LLM
-    }
-    Assert-Equal "false" $calls[0].env.L2_ENABLE_RAG
-    Assert-Equal "true" $calls[1].env.L2_ENABLE_RAG
-
-    # プロンプトを含むので L2 の作業ツリーへ置かない。PASS なら残さない。
-    $l2Root = (Resolve-Path -LiteralPath $fixture.L2Dir).Path
-    Assert-False ($calls[0].env.L2_DEBUG_LOG_DIR.StartsWith($l2Root)) "L2 の中へ書かない"
-    Assert-False (Test-Path -LiteralPath $calls[0].env.L2_DEBUG_LOG_DIR) "PASS なら消す"
+Invoke-TestCase "grounded-stops-right-after-the-target-check" {
+    # L2 の場所も C2 も見ないうちに止める。前提が崩れていても、理由は同じ。
+    $fixture = New-GroundedFixture
+    $fixture.L2Dir = Join-Path $fixture.Dir "no-such-l2"
+    $fixture.C2Url = "http://127.0.0.1:$(New-ReservedTcpPort)"
+    $run = Invoke-GroundedSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'このスモークは今は使えません'
+    Assert-NotMatch $run.Text 'aibyss-lab-lounge が見つかりません'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count
 }
 
 Invoke-TestCase "grounded-prod-is-refused-without-allow-prod" {
@@ -637,35 +600,10 @@ Invoke-TestCase "grounded-prod-is-refused-without-allow-prod" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "何も流さない"
 }
 
-Invoke-TestCase "grounded-rag-not-used-fails" {
-    $fixture = New-GroundedFixture -OnPayload @{ rag_used = $false; answer_mode = "fallback"; retrieved_doc_count = 0 }
-    $run = Invoke-GroundedSmoke -Fixture $fixture
-    Assert-Equal 1 $run.ExitCode $run.Text
-    Assert-Match $run.Text 'G-E2E-3'
-    Assert-Match $run.Text 'G-E2E-4'
-}
-
-Invoke-TestCase "grounded-stale-artifacts-do-not-pass" {
-    # 前回の実行の成果物が logs/ に残っていても、今回書かれなければ失敗にする。
-    $fixture = New-GroundedFixture -Artifacts @("llm_prompt.txt")
-    $logs = Join-Path $fixture.L2Dir "logs"
-    New-Item -ItemType Directory -Force -Path $logs | Out-Null
-    foreach ($name in @("stt_output.json", "llm_response.txt")) {
-        Set-Content -LiteralPath (Join-Path $logs $name) -Value "stale" -Encoding UTF8
-    }
-    $run = Invoke-GroundedSmoke -Fixture $fixture
-    Assert-Equal 1 $run.ExitCode $run.Text
-    Assert-Match $run.Text 'stt_output\.json が見つかりません'
-    # 調査できるように、失敗のときは残して場所を出す。
-    $call = @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "uv")[0]
-    Assert-True (Test-Path -LiteralPath $call.env.L2_DEBUG_LOG_DIR) "FAIL なら残す"
-    Assert-Match $run.Text 'debug artifacts: '
-}
-
-Invoke-TestCase "grounded-restores-the-shell" {
+Invoke-TestCase "grounded-stop-leaves-the-shell-unchanged" {
     $fixture = New-GroundedFixture
     $after = Invoke-SameShellRun -Fixture $fixture -ScriptPath $script:GroundedSmoke
-    Assert-Equal 0 $after.code
+    Assert-Equal 1 $after.code
     Assert-ShellUnchanged -After $after
     Assert-Equal $null $after.L2_ENABLE_RAG
     Assert-Equal $null $after.L2_DEBUG_ARTIFACTS
