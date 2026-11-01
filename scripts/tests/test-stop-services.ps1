@@ -188,16 +188,24 @@ function Start-DisposableListener {
     .PARAMETER Address
         待ち受けるアドレス。
 
+    .PARAMETER ClosesConnections
+        受け付けた接続を、こちらから先に閉じる（相手の接続を受けたサービスが閉じたときと同じ）。
+
     .OUTPUTS
         PSCustomObject（Process, Port）
     #>
-    param([string]$Address = "127.0.0.1")
+    param([string]$Address = "127.0.0.1", [switch]$ClosesConnections)
 
     $port = Get-FreeTcpPort
     if ($port -in $script:RealPorts) {
         throw "実ポートです: $port"
     }
-    $code = "`$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $port); `$l.Start(); Start-Sleep -Seconds 120"
+    $serve = if ($ClosesConnections) {
+        "`$end = (Get-Date).AddSeconds(120); while ((Get-Date) -lt `$end) { if (`$l.Pending()) { `$l.AcceptTcpClient().Close() } else { Start-Sleep -Milliseconds 20 } }"
+    } else {
+        "Start-Sleep -Seconds 120"
+    }
+    $code = "`$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('$Address'), $port); `$l.Start(); $serve"
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     foreach ($argument in @("-NoProfile", "-NonInteractive", "-Command", $code)) {
         $startInfo.ArgumentList.Add($argument)
@@ -413,6 +421,27 @@ Invoke-TestCase "a-real-listener-is-really-stopped" {
     Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
     Assert-Match $run.Text "C2 \(dev\) \(port $($child.Port), pwsh PID=$($child.Process.Id)\): 停止"
     Assert-False (Test-TcpPort -Port $child.Port -TimeoutMs 300)
+}
+
+Invoke-TestCase "closed-connections-on-the-port-do-not-get-in-the-way" {
+    # サービスが先に閉じた接続は TIME_WAIT の行として一覧に残り、持ち主は PID 0 になる。待ち受けの行だけを
+    # 選ばないと、Stop-Process が PID 0 で失敗して、動いているサービスを止められない。
+    $child = Start-DisposableListener -ClosesConnections
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $client.ReceiveTimeout = 5000
+        $client.Connect("127.0.0.1", $child.Port)
+        # 相手が先に閉じたことを読んでから閉じる。TIME_WAIT は先に閉じた側に残る。
+        Assert-Equal 0 $client.GetStream().Read([byte[]]::new(1), 0, 1)
+    } finally {
+        $client.Dispose()
+    }
+
+    $fixture = New-StopFixture -Ports @{ C2Dev = $child.Port }
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-True ($child.Process.WaitForExit(5000)) "使い捨てのプロセスが止まる"
+    Assert-Match $run.Text "C2 \(dev\) \(port $($child.Port), pwsh PID=$($child.Process.Id)\): 停止"
 }
 
 Invoke-TestCase "v2-on-a-specific-nic-is-stopped" {
