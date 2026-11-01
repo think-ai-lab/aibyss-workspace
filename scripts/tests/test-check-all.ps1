@@ -1,0 +1,554 @@
+# check-all.ps1 と結果の読み取りのテスト。uv / pnpm / node は偽物で受ける。本物のテストは流さない。
+param([string]$ResultPath = "")
+
+. (Join-Path $PSScriptRoot "_harness.ps1")
+. (Join-Path $script:ScriptsDir "lib/check-results.ps1")
+
+$script:CheckAll = Join-Path $script:ScriptsDir "check-all.ps1"
+
+# pytest が実際に出す junit の形（失敗 / setup のエラー / スキップ / 日本語を含むパラメータ / 収集の失敗）。
+$script:JunitAllPass = @'
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2" time="0.1"><testcase classname="tests.test_a" name="test_ok" time="0.001" /><testcase classname="tests.test_a" name="test_skip" time="0.000"><skipped type="pytest.skip" message="skip">skip</skipped></testcase></testsuite></testsuites>
+'@
+$script:JunitWithFailures = @'
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="2" failures="2" skipped="0" tests="5" time="0.1"><testcase classname="tests.test_a" name="test_ok" time="0.001" /><testcase classname="tests.test_a" name="test_fail" time="0.001"><failure message="assert 1 == 2">assert 1 == 2</failure></testcase><testcase classname="tests.test_a" name="test_setup_error" time="0.001"><error message="failed on setup">boom</error></testcase><testcase classname="tests.test_b.TestGroup" name="test_param[あ]" time="0.001"><failure message="x">x</failure></testcase><testcase classname="" name="tests.test_broken" time="0.000"><error message="collection failure">ImportError</error></testcase></testsuite></testsuites>
+'@
+
+function ConvertTo-VitestReport {
+    <#
+    .SYNOPSIS
+        vitest の json レポートの形を作る。
+
+    .PARAMETER Root
+        テストファイルの根（vitest は絶対パスを出す）。
+
+    .PARAMETER FailFile
+        テストが失敗するファイルにするか。
+
+    .PARAMETER LoadFailure
+        読み込みに失敗するファイルを足すか。
+
+    .OUTPUTS
+        string
+    #>
+    param([string]$Root, [switch]$FailFile, [switch]$LoadFailure)
+
+    $root = $Root -replace '\\', '/'
+    $results = [System.Collections.Generic.List[object]]::new()
+    $results.Add(@{
+        name = "$root/src/__tests__/a.test.ts"
+        status = $(if ($FailFile) { "failed" } else { "passed" })
+        message = ""
+        assertionResults = @(
+            @{ fullName = "group passes"; status = "passed" },
+            @{ fullName = "group second"; status = $(if ($FailFile) { "failed" } else { "passed" }) }
+        )
+    })
+    if ($LoadFailure) {
+        $results.Add(@{ name = "$root/src/__tests__/broken.test.ts"; status = "failed"; message = "Failed to load url"; assertionResults = @() })
+    }
+    return @{ success = -not ($FailFile -or $LoadFailure); testResults = $results.ToArray() } | ConvertTo-Json -Depth 6
+}
+
+$script:KnownTscOutput = @"
+src/events.ts(82,19): error TS2352: Conversion of type 'Record<string, unknown>' to type 'TtsDonePayload' may be a mistake
+  Type 'Record<string, unknown>' is missing the following properties
+src/events.ts(122,19): error TS2352: Conversion of type 'Record<string, unknown>' to type 'BubbleUpdatePayload' may be a mistake
+  Type 'Record<string, unknown>' is missing the following properties
+src/schema.ts(42,30): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+"@
+
+# ─── 結果の読み取り ───────────────────────────────────────────
+
+Invoke-TestCase "pytest-junit-collects-failures-and-errors" {
+    $path = Join-Path (New-TestSandbox) "junit.xml"
+    Set-Content -LiteralPath $path -Value $script:JunitWithFailures -Encoding UTF8
+    $parsed = Get-PytestFailureId -Path $path -Repo "l2"
+    Assert-Equal 5 $parsed.TestCount
+    $ids = @($parsed.FailureIds)
+    Assert-Equal 4 $ids.Count
+    Assert-True ("l2::pytest::tests.test_a::test_fail" -in $ids)
+    Assert-True ("l2::pytest::tests.test_a::test_setup_error" -in $ids)
+    Assert-True ("l2::pytest::tests.test_b.TestGroup::test_param[あ]" -in $ids)
+    Assert-True ("l2::pytest::tests.test_broken" -in $ids) "収集の失敗は classname が空"
+}
+
+Invoke-TestCase "pytest-junit-skips-are-not-failures" {
+    $path = Join-Path (New-TestSandbox) "junit.xml"
+    Set-Content -LiteralPath $path -Value $script:JunitAllPass -Encoding UTF8
+    $parsed = Get-PytestFailureId -Path $path -Repo "c2"
+    Assert-Equal 2 $parsed.TestCount
+    Assert-Equal 0 @($parsed.FailureIds).Count
+}
+
+Invoke-TestCase "vitest-json-collects-failures-with-relative-paths" {
+    $sandbox = New-TestSandbox
+    $path = Join-Path $sandbox "vitest.json"
+    Set-Content -LiteralPath $path -Value (ConvertTo-VitestReport -Root $sandbox -FailFile) -Encoding UTF8
+    $parsed = Get-VitestFailureId -Path $path -Repo "v2" -RootDir $sandbox
+    Assert-Equal 2 $parsed.TestCount
+    Assert-Equal "v2::vitest::src/__tests__/a.test.ts::group second" @($parsed.FailureIds)[0]
+    Assert-Equal 1 @($parsed.FailureIds).Count "ファイルの status と二重に数えない"
+}
+
+Invoke-TestCase "vitest-load-failure-is-a-failure" {
+    $sandbox = New-TestSandbox
+    $path = Join-Path $sandbox "vitest.json"
+    Set-Content -LiteralPath $path -Value (ConvertTo-VitestReport -Root $sandbox -LoadFailure) -Encoding UTF8
+    $parsed = Get-VitestFailureId -Path $path -Repo "v2" -RootDir $sandbox
+    Assert-Equal "v2::vitest::src/__tests__/broken.test.ts::(load)" @($parsed.FailureIds)[0]
+}
+
+Invoke-TestCase "tsc-output-ignores-line-numbers-and-counts-repeats" {
+    $ids = @(Get-TscFailureId -Text $script:KnownTscOutput -Repo "v2")
+    Assert-Equal 3 $ids.Count
+    Assert-Equal "v2::typecheck::src/events.ts::TS2352#1" $ids[0]
+    Assert-Equal "v2::typecheck::src/events.ts::TS2352#2" $ids[1]
+    Assert-Equal "v2::typecheck::src/schema.ts::TS2769#1" $ids[2]
+
+    $moved = $script:KnownTscOutput -replace '\(82,19\)', '(99,1)'
+    Assert-Equal "v2::typecheck::src/events.ts::TS2352#1" @(Get-TscFailureId -Text $moved -Repo "v2")[0] "行が動いても同じ ID"
+}
+
+Invoke-TestCase "tsc-output-without-errors-is-empty" {
+    Assert-Equal 0 @(Get-TscFailureId -Text "" -Repo "v2").Count
+    Assert-Equal "v2::typecheck::(global)::TS5083#1" @(Get-TscFailureId -Text "error TS5083: Cannot read file" -Repo "v2")[0]
+}
+
+Invoke-TestCase "node-engine-ranges" {
+    foreach ($case in @(
+        @("v26.13.0", ">=24", $true),
+        @("v23.9.0", ">=24", $false),
+        @("v24.0.0", ">=24.0.0", $true),
+        @("v24.0.0", ">24", $false),
+        @("v26.13.0", "<27", $true),
+        @("v27.0.0", "<27", $false),
+        @("v26.13.0", "26", $true),
+        @("v25.0.0", "26", $false),
+        @("v26.13.0", "26.x", $true),
+        @("v26.13.0", "26.13", $true),
+        @("v26.14.0", "26.13", $false),
+        @("v26.13.1", "^26.13.0", $true),
+        @("v27.0.0", "^26.13.0", $false),
+        @("v26.13.9", "~26.13.0", $true),
+        @("v26.14.0", "~26.13.0", $false),
+        @("v26.13.0", ">=24 <27", $true),
+        @("v27.1.0", ">=24 <27", $false),
+        @("v20.1.0", "^18 || ^20", $true),
+        @("v22.0.0", "^18 || ^20", $false)
+    )) {
+        Assert-Equal $case[2] (Test-NodeEngineRange -Version $case[0] -Range $case[1]) "$($case[0]) / $($case[1])"
+    }
+}
+
+Invoke-TestCase "node-engine-unreadable-range-is-null" {
+    Assert-Equal $null (Test-NodeEngineRange -Version "v26.13.0" -Range "lts/*")
+    Assert-Equal $null (Test-NodeEngineRange -Version "not-a-version" -Range ">=24")
+}
+
+Invoke-TestCase "failure-set-comparison" {
+    $comparison = Compare-FailureSet -Actual @("a", "b") -Known @("b", "c")
+    Assert-Equal "a" @($comparison.New)[0]
+    Assert-Equal "c" @($comparison.Resolved)[0]
+    Assert-Equal "b" @($comparison.Expected)[0]
+
+    $empty = Compare-FailureSet -Actual @() -Known @()
+    Assert-Equal 0 @($empty.New).Count
+    Assert-Equal 0 @($empty.Resolved).Count
+}
+
+Invoke-TestCase "known-failures-rejects-bad-shapes" {
+    $path = Join-Path (New-TestSandbox) "known.json"
+    '{"l2":[],"c2":[],"v2":[]}' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Read-KnownFailureId -Path $path } "ws がない"
+    '{"l2":[{"why":"x"}],"c2":[],"v2":[],"ws":[]}' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Read-KnownFailureId -Path $path } "id がない"
+    '{"l2":[{"id":"c2::x"}],"c2":[],"v2":[],"ws":[]}' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Read-KnownFailureId -Path $path } "別のリポの ID"
+    'not json' | Set-Content -LiteralPath $path -Encoding UTF8
+    Assert-Throws { Read-KnownFailureId -Path $path } "JSON でない"
+}
+
+# ─── check-all.ps1 全体 ───────────────────────────────────────
+
+function New-CheckFixture {
+    <#
+    .SYNOPSIS
+        偽のリポジトリと、偽のツールの振る舞いを用意する。
+
+    .PARAMETER L2Junit
+        L2 の pytest が出す junit。空なら結果ファイルを作らない。
+
+    .PARAMETER L2ExitCode
+        L2 の pytest の終了コード。
+
+    .PARAMETER VitestFail
+        vitest を失敗させる。
+
+    .PARAMETER NodeVersion
+        node -v の出力。
+
+    .PARAMETER Engines
+        package.json の engines.node。空なら書かない。
+
+    .PARAMETER Known
+        既知の失敗（既定は V2 の型エラー 3 件）。
+
+    .PARAMETER UvLockExit
+        uv lock --check の終了コード。
+
+    .OUTPUTS
+        PSCustomObject（Dir, RepoRoot, ReportDir, KnownPath, Scenario）
+    #>
+    param(
+        [string]$L2Junit = $script:JunitAllPass,
+        [int]$L2ExitCode = 0,
+        [switch]$VitestFail,
+        [string]$NodeVersion = "v26.13.0",
+        [string]$Engines = ">=24",
+        [hashtable]$Known = $null,
+        [int]$UvLockExit = 0
+    )
+
+    $sandbox = New-TestSandbox
+    $repoRoot = Join-Path $sandbox "repos"
+    foreach ($repo in @("aibyss-lab-lounge", "aibyss-coral-chronicle", "aibyss-nautilus-v2")) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $repoRoot $repo) | Out-Null
+    }
+    $v2Dir = Join-Path $repoRoot "aibyss-nautilus-v2"
+    $package = @{ name = "fixture" }
+    if ($Engines) {
+        $package["engines"] = @{ node = $Engines }
+    }
+    $package | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $v2Dir "package.json") -Encoding UTF8
+
+    $fixtures = Join-Path $sandbox "fixtures"
+    New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
+    $c2JunitPath = Join-Path $fixtures "c2.xml"
+    $vitestPath = Join-Path $fixtures "vitest.json"
+    Set-Content -LiteralPath $c2JunitPath -Value $script:JunitAllPass -Encoding UTF8
+    Set-Content -LiteralPath $vitestPath -Value (ConvertTo-VitestReport -Root $v2Dir -FailFile:$VitestFail) -Encoding UTF8
+
+    $l2Rule = @{ match = "pytest .*l2-pytest\.xml"; exit = $L2ExitCode; stdout = "==== 999 passed in 0.1s ====`n" }
+    if ($L2Junit) {
+        $l2JunitPath = Join-Path $fixtures "l2.xml"
+        Set-Content -LiteralPath $l2JunitPath -Value $L2Junit -Encoding UTF8
+        $l2Rule["copy_from"] = $l2JunitPath
+        $l2Rule["copy_to_arg"] = "--junitxml=(.+)"
+    }
+
+    $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv @("PYTHON_DOTENV_DISABLED", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") -Rules @{
+        uv   = @(
+            $l2Rule,
+            @{ match = "pytest .*c2-pytest\.xml"; copy_from = $c2JunitPath; copy_to_arg = "--junitxml=(.+)" },
+            @{ match = "^lock --check"; exit = $UvLockExit }
+        )
+        node = @(@{ match = "^-v"; stdout = "$NodeVersion`n" })
+        pnpm = @(
+            @{ match = "^typecheck --pretty false"; exit = 2; stdout = $script:KnownTscOutput },
+            @{ match = "^test --reporter=json"; exit = $(if ($VitestFail) { 1 } else { 0 }); copy_from = $vitestPath; copy_to_arg = "--outputFile=(.+)" }
+        )
+    }
+
+    if ($null -eq $Known) {
+        $Known = @{
+            l2 = @(); c2 = @(); ws = @()
+            v2 = @(
+                @{ id = "v2::typecheck::src/events.ts::TS2352#1" },
+                @{ id = "v2::typecheck::src/events.ts::TS2352#2" },
+                @{ id = "v2::typecheck::src/schema.ts::TS2769#1" }
+            )
+        }
+    }
+    $knownPath = Join-Path $sandbox "known.json"
+    $Known | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $knownPath -Encoding UTF8
+
+    return [pscustomobject]@{ Dir = $sandbox; RepoRoot = $repoRoot; ReportDir = (Join-Path $sandbox "report"); KnownPath = $knownPath; Scenario = $scenario }
+}
+
+function Invoke-CheckAll {
+    <#
+    .SYNOPSIS
+        偽のツールで check-all.ps1 を流す（pwsh のテストは含めない）。
+
+    .PARAMETER Fixture
+        New-CheckFixture の結果。
+
+    .PARAMETER Only
+        流すリポ。
+
+    .OUTPUTS
+        PSCustomObject（ExitCode, Text, Report）
+    #>
+    param($Fixture, [string]$Only = "l2,c2,v2")
+
+    $environment = Get-FakeToolEnvironment -Scenario $Fixture.Scenario
+    $result = Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
+        "-Only", $Only, "-RepoRoot", $Fixture.RepoRoot, "-KnownFailuresPath", $Fixture.KnownPath, "-ReportDir", $Fixture.ReportDir
+    )
+    $reportPath = Join-Path $Fixture.ReportDir "report.json"
+    $report = if (Test-Path -LiteralPath $reportPath) { Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Report = $report }
+}
+
+Invoke-TestCase "all-known-exits-0" {
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-True $run.Report.ok
+    Assert-Equal 3 @($run.Report.expected).Count
+    Assert-Equal 0 @($run.Report.new).Count
+}
+
+Invoke-TestCase "runs-the-expected-commands" {
+    $fixture = New-CheckFixture
+    [void](Invoke-CheckAll -Fixture $fixture)
+    $uv = @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "uv")
+    Assert-Equal 2 @($uv | Where-Object { $_.joined -match '^run --frozen --all-extras pytest ' }).Count "L2 と C2 の pytest"
+    Assert-Equal 2 @($uv | Where-Object { $_.joined -eq "lock --check" }).Count "L2 と C2 の lock"
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "node").Count
+    $pnpm = @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "pnpm")
+    Assert-Equal 1 @($pnpm | Where-Object { $_.joined -match '^typecheck' }).Count
+    $vitestCall = @($pnpm | Where-Object { $_.joined -match '^test' })
+    Assert-Equal 1 $vitestCall.Count
+    # pnpm が引用し直してもパスが壊れないよう、バックスラッシュを渡さない。
+    Assert-NotMatch $vitestCall[0].joined '--outputFile=\S*\\'
+}
+
+Invoke-TestCase "children-get-the-isolated-environment" {
+    $fixture = New-CheckFixture
+    $environment = Get-FakeToolEnvironment -Scenario $fixture.Scenario -Extra @{
+        REDIS_URL = "redis://192.0.2.1:6379"; REDIS_STREAM_KEY = "aibyss:events"; ANTHROPIC_BASE_URL = "http://192.0.2.1:9"
+    }
+    [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
+        "-Only", "l2,v2", "-RepoRoot", $fixture.RepoRoot, "-KnownFailuresPath", $fixture.KnownPath, "-ReportDir", $fixture.ReportDir
+    ))
+    $calls = @(Read-FakeToolCalls -Scenario $fixture.Scenario)
+    Assert-True ($calls.Count -ge 4)
+    foreach ($call in $calls) {
+        Assert-Equal "1" $call.env.PYTHON_DOTENV_DISABLED "$($call.tool) $($call.joined)"
+        Assert-Equal "redis://127.0.0.1:6" $call.env.REDIS_URL
+        Assert-Equal $null $call.env.REDIS_STREAM_KEY
+        Assert-Equal $null $call.env.ANTHROPIC_BASE_URL
+        Assert-Equal "false" $call.env.LANGSMITH_TRACING
+    }
+}
+
+Invoke-TestCase "parent-shell-environment-is-unchanged" {
+    $fixture = New-CheckFixture
+    $resultPath = Join-Path $fixture.Dir "after.json"
+    $wrapperPath = Join-Path $fixture.Dir "wrapper.ps1"
+    $wrapper = @"
+`$env:REDIS_URL = 'shell-redis'
+`$env:REDIS_STREAM_KEY = 'shell-stream'
+`$env:PYTHON_DOTENV_DISABLED = `$null
+& '$script:CheckAll' -Only l2,v2 -RepoRoot '$($fixture.RepoRoot)' -KnownFailuresPath '$($fixture.KnownPath)' -ReportDir '$($fixture.ReportDir)'
+`$after = [ordered]@{ code = `$LASTEXITCODE; REDIS_URL = `$env:REDIS_URL; REDIS_STREAM_KEY = `$env:REDIS_STREAM_KEY; PYTHON_DOTENV_DISABLED = `$env:PYTHON_DOTENV_DISABLED }
+`$after | ConvertTo-Json | Set-Content -LiteralPath '$resultPath' -Encoding UTF8
+exit 0
+"@
+    Set-Content -LiteralPath $wrapperPath -Value $wrapper -Encoding UTF8
+    [void](Invoke-ChildScript -ScriptPath $wrapperPath -Environment (Get-FakeToolEnvironment -Scenario $fixture.Scenario))
+    $after = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal 0 $after.code
+    Assert-Equal "shell-redis" $after.REDIS_URL
+    Assert-Equal "shell-stream" $after.REDIS_STREAM_KEY
+    Assert-Equal $null $after.PYTHON_DOTENV_DISABLED
+}
+
+Invoke-TestCase "new-failure-exits-1-regardless-of-stdout-wording" {
+    # 標準出力は「全部通った」と言っていても、junit を信じる。
+    $fixture = New-CheckFixture -L2Junit $script:JunitWithFailures -L2ExitCode 0
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-True ("l2::pytest::tests.test_a::test_fail" -in @($run.Report.new))
+    Assert-Match $run.Text '\[NEW\]\s+l2::pytest::tests\.test_a::test_fail'
+}
+
+Invoke-TestCase "known-failure-still-failing-is-accepted" {
+    $known = @{
+        l2 = @(
+            @{ id = "l2::pytest::tests.test_a::test_fail" },
+            @{ id = "l2::pytest::tests.test_a::test_setup_error" },
+            @{ id = "l2::pytest::tests.test_b.TestGroup::test_param[あ]" },
+            @{ id = "l2::pytest::tests.test_broken" }
+        )
+        c2 = @(); ws = @()
+        v2 = @(
+            @{ id = "v2::typecheck::src/events.ts::TS2352#1" },
+            @{ id = "v2::typecheck::src/events.ts::TS2352#2" },
+            @{ id = "v2::typecheck::src/schema.ts::TS2769#1" }
+        )
+    }
+    $fixture = New-CheckFixture -L2Junit $script:JunitWithFailures -L2ExitCode 1 -Known $known
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Equal 7 @($run.Report.expected).Count
+}
+
+Invoke-TestCase "resolved-known-failure-left-in-the-list-exits-1" {
+    $known = @{
+        l2 = @(@{ id = "l2::pytest::tests.test_a::already_fixed" })
+        c2 = @(); ws = @()
+        v2 = @(
+            @{ id = "v2::typecheck::src/events.ts::TS2352#1" },
+            @{ id = "v2::typecheck::src/events.ts::TS2352#2" },
+            @{ id = "v2::typecheck::src/schema.ts::TS2769#1" }
+        )
+    }
+    $fixture = New-CheckFixture -Known $known
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-True ("l2::pytest::tests.test_a::already_fixed" -in @($run.Report.resolved))
+    Assert-Match $run.Text '\[RESOLVED\]'
+}
+
+Invoke-TestCase "known-failures-of-other-repos-are-not-resolved-by-a-narrow-run" {
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture -Only "c2"
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Equal 0 @($run.Report.resolved).Count "V2 を流していないので V2 の既知は解消扱いにしない"
+}
+
+Invoke-TestCase "new-type-error-exits-1" {
+    $known = @{ l2 = @(); c2 = @(); ws = @(); v2 = @(@{ id = "v2::typecheck::src/events.ts::TS2352#1" }, @{ id = "v2::typecheck::src/schema.ts::TS2769#1" }) }
+    $fixture = New-CheckFixture -Known $known
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("v2::typecheck::src/events.ts::TS2352#2" -in @($run.Report.new)) "同じコードでも 2 つ目は新しい失敗"
+}
+
+Invoke-TestCase "missing-junit-is-a-failure" {
+    $fixture = New-CheckFixture -L2Junit ""
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-True ("l2::pytest::no-report" -in @($run.Report.new))
+}
+
+Invoke-TestCase "pytest-interrupted-is-a-failure-even-with-a-clean-report" {
+    $fixture = New-CheckFixture -L2ExitCode 2
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("l2::pytest::exit-2" -in @($run.Report.new))
+}
+
+Invoke-TestCase "pytest-exit-1-without-failures-is-a-failure" {
+    $fixture = New-CheckFixture -L2ExitCode 1
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("l2::pytest::exit-1-without-failures" -in @($run.Report.new))
+}
+
+Invoke-TestCase "pytest-with-no-tests-is-a-failure" {
+    $empty = '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0" time="0.0" /></testsuites>'
+    $fixture = New-CheckFixture -L2Junit $empty -L2ExitCode 5
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("l2::pytest::no-tests" -in @($run.Report.new))
+}
+
+Invoke-TestCase "outdated-lock-is-a-failure" {
+    $fixture = New-CheckFixture -UvLockExit 1
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("l2::uv-lock::outdated" -in @($run.Report.new))
+    Assert-True ("c2::uv-lock::outdated" -in @($run.Report.new))
+}
+
+Invoke-TestCase "vitest-failure-is-a-failure" {
+    $fixture = New-CheckFixture -VitestFail
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode
+    Assert-True ("v2::vitest::src/__tests__/a.test.ts::group second" -in @($run.Report.new))
+}
+
+Invoke-TestCase "old-node-is-a-failure" {
+    $fixture = New-CheckFixture -NodeVersion "v18.20.0"
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-True ("v2::node::engines" -in @($run.Report.new))
+}
+
+Invoke-TestCase "no-engines-field-is-only-noted" {
+    $fixture = New-CheckFixture -Engines ""
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'engines\.node なし'
+}
+
+Invoke-TestCase "missing-tool-is-a-failure" {
+    $fixture = New-CheckFixture
+    # PATH に偽のコマンドも本物もなければ、緑にせず失敗にする。
+    $emptyDir = New-TestSandbox
+    $environment = Get-FakeToolEnvironment -Scenario $fixture.Scenario -Extra @{ PATH = $emptyDir }
+    $result = Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
+        "-Only", "c2", "-RepoRoot", $fixture.RepoRoot, "-KnownFailuresPath", $fixture.KnownPath, "-ReportDir", $fixture.ReportDir
+    )
+    Assert-Equal 1 $result.ExitCode "$($result.StdOut)`n$($result.StdErr)"
+    $report = Get-Content -LiteralPath (Join-Path $fixture.ReportDir "report.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ("c2::pytest::tool-missing" -in @($report.new))
+}
+
+Invoke-TestCase "malformed-known-failures-exits-1" {
+    $fixture = New-CheckFixture
+    "not json" | Set-Content -LiteralPath $fixture.KnownPath -Encoding UTF8
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '既知の失敗の一覧を読めません'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "読めないまま流さない"
+}
+
+Invoke-TestCase "unknown-repo-in-only-exits-1" {
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture -Only "l2,typo"
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'typo'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count
+}
+
+# pwsh のテストの手順は、写しの check-all.ps1 と偽の run-all.ps1 で確かめる（本物だと再帰になる）。
+function New-WsCheckCopy {
+    <#
+    .SYNOPSIS
+        check-all.ps1 と lib の写し、偽の run-all.ps1 を置く。
+
+    .PARAMETER RunnerBody
+        偽の run-all.ps1 の本文。
+
+    .OUTPUTS
+        PSCustomObject（Script, KnownPath, ReportDir）
+    #>
+    param([string]$RunnerBody)
+    $sandbox = New-TestSandbox
+    $scriptsDir = Join-Path (Join-Path $sandbox "aibyss-workspace") "scripts"
+    New-Item -ItemType Directory -Force -Path (Join-Path $scriptsDir "tests") | Out-Null
+    Copy-Item -LiteralPath $script:CheckAll -Destination $scriptsDir
+    Copy-Item -LiteralPath (Join-Path $script:ScriptsDir "lib") -Destination $scriptsDir -Recurse
+    Set-Content -LiteralPath (Join-Path (Join-Path $scriptsDir "tests") "run-all.ps1") -Value "param([string]`$ResultPath)`n$RunnerBody" -Encoding UTF8
+    $knownPath = Join-Path $sandbox "known.json"
+    '{"l2":[],"c2":[],"v2":[],"ws":[]}' | Set-Content -LiteralPath $knownPath -Encoding UTF8
+    return [pscustomobject]@{ Script = (Join-Path $scriptsDir "check-all.ps1"); KnownPath = $knownPath; ReportDir = (Join-Path $sandbox "report") }
+}
+
+Invoke-TestCase "ws-tests-pass" {
+    $copy = New-WsCheckCopy -RunnerBody "'{""total"":3,""failed"":[]}' | Set-Content -LiteralPath `$ResultPath -Encoding UTF8; exit 0"
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
+    Assert-Equal 0 $result.ExitCode $result.StdOut
+}
+
+Invoke-TestCase "ws-test-failure-is-reported-by-id" {
+    $copy = New-WsCheckCopy -RunnerBody "'{""total"":3,""failed"":[""test-x::case""]}' | Set-Content -LiteralPath `$ResultPath -Encoding UTF8; exit 1"
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
+    Assert-Equal 1 $result.ExitCode $result.StdOut
+    Assert-Match $result.StdOut 'ws::pwsh::test-x::case'
+}
+
+Invoke-TestCase "ws-tests-without-a-result-file-fail" {
+    $copy = New-WsCheckCopy -RunnerBody "exit 0"
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
+    Assert-Equal 1 $result.ExitCode $result.StdOut
+    Assert-Match $result.StdOut 'ws::pwsh::no-report'
+}
+
+Complete-TestFile -ResultPath $ResultPath
