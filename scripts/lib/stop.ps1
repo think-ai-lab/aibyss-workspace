@@ -1,0 +1,332 @@
+# ──────────────────────────────────────────────────────────────
+# サービスを止めて、本当に止まったかを確かめる部品
+# ──────────────────────────────────────────────────────────────
+# stop-services.ps1 の判定の本体。誰が待ち受けているかを探す処理と止める処理は引数で受け取るので、
+# テストでは本物のプロセスに触らずに流せる。
+
+function Wait-TcpPortClosed {
+    <#
+    .SYNOPSIS
+        ポートが閉じるのを接続で確かめながら待つ。
+
+    .PARAMETER Address
+        接続先のアドレス。
+
+    .PARAMETER Port
+        ポート。
+
+    .PARAMETER TimeoutSec
+        待つ上限。
+
+    .PARAMETER ConnectTimeoutMs
+        1 回の接続で待つ上限。
+
+    .PARAMETER PollMs
+        接続し直す間隔。
+
+    .OUTPUTS
+        bool（閉じたら $true）
+    #>
+    param(
+        [string]$Address = "127.0.0.1",
+        [Parameter(Mandatory)][int]$Port,
+        [int]$TimeoutSec = 5,
+        [int]$ConnectTimeoutMs = 1000,
+        [int]$PollMs = 200
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        if (-not (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs)) {
+            return $true
+        }
+        Start-Sleep -Milliseconds $PollMs
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+
+function Stop-ListeningService {
+    <#
+    .SYNOPSIS
+        指定のポートで待ち受けているサービスを止め、ポートが閉じたことを確かめる。
+
+    .DESCRIPTION
+        生死は TCP 接続で判定する。閉じていれば停止済み。
+        WHY: 一覧（Get-NetTCPConnection）が listener を返さないだけで「停止済み」と言うと、古い C2 や V2 が
+        残ったまま次の起動へ進む。一覧は「誰を止めるか」を探すためだけに読む。見つからなければ読み直し、
+        それでも見つからなければ失敗に積む。止めた後も、閉じるまでは止まったと言わない。
+
+    .PARAMETER Label
+        サービス名（表示と失敗の一覧に出る）。
+
+    .PARAMETER Address
+        接続先のアドレス。
+
+    .PARAMETER Port
+        サービスのポート。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER FindOwner
+        ポートを受け取り、待ち受けているプロセスの PID の配列を返す処理。
+
+    .PARAMETER StopProcess
+        PID を受け取り、そのプロセスを止める処理。失敗は例外で知らせる。
+
+    .PARAMETER OwnerAttempts
+        PID を探す回数の上限。
+
+    .PARAMETER OwnerIntervalMs
+        PID を探し直す間隔。
+
+    .PARAMETER CloseTimeoutSec
+        止めた後、ポートが閉じるのを待つ上限。
+
+    .PARAMETER ConnectTimeoutMs
+        1 回の接続で待つ上限。
+
+    .OUTPUTS
+        already-stopped / stopped / failed のいずれか
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [string]$Address = "127.0.0.1",
+        [Parameter(Mandatory)][int]$Port,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)][scriptblock]$FindOwner,
+        [Parameter(Mandatory)][scriptblock]$StopProcess,
+        [int]$OwnerAttempts = 20,
+        [int]$OwnerIntervalMs = 150,
+        [int]$CloseTimeoutSec = 5,
+        [int]$ConnectTimeoutMs = 1000
+    )
+
+    if (-not (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs)) {
+        Write-Host "  $Label (port $Port): 停止済み" -ForegroundColor Gray
+        return "already-stopped"
+    }
+
+    $owners = @()
+    for ($attempt = 1; $attempt -le $OwnerAttempts -and $owners.Count -eq 0; $attempt++) {
+        $owners = @(& $FindOwner $Port)
+        if ($owners.Count -eq 0 -and $attempt -lt $OwnerAttempts) {
+            Start-Sleep -Milliseconds $OwnerIntervalMs
+        }
+    }
+    if ($owners.Count -eq 0) {
+        Add-Failure -List $Failures -Name $Label -Reason "port $Port は開いていますが、待ち受けているプロセスを見つけられません" -Detail @("タスク マネージャーなどで止めてから流し直してください")
+        return "failed"
+    }
+
+    # 表示用の名前は止める前に読む。止めた後は読めない。
+    $names = @($owners | ForEach-Object {
+        $name = (Get-Process -Id $_ -ErrorAction SilentlyContinue)?.ProcessName
+        "$(if ($name) { $name } else { '(unknown)' }) PID=$_"
+    })
+    foreach ($owner in $owners) {
+        try {
+            & $StopProcess $owner
+        } catch {
+            Add-Failure -List $Failures -Name $Label -Reason "port $Port の PID $owner を止められません: $($_.Exception.Message)"
+            return "failed"
+        }
+    }
+
+    if (Wait-TcpPortClosed -Address $Address -Port $Port -TimeoutSec $CloseTimeoutSec -ConnectTimeoutMs $ConnectTimeoutMs) {
+        Write-Host "  $Label (port $Port, $($names -join ', ')): 停止" -ForegroundColor Green
+        return "stopped"
+    }
+    Add-Failure -List $Failures -Name $Label -Reason "$($names -join ', ') を止めましたが、$CloseTimeoutSec 秒待っても port $Port が閉じません"
+    return "failed"
+}
+
+function Write-DockerDownResult {
+    <#
+    .SYNOPSIS
+        Docker が応答しないときの、コンテナのサービスの結果を積む。
+
+    .DESCRIPTION
+        WHY: デーモンが止まっていればコンテナも動いていないので、止めるものがない。Docker Desktop を
+        閉じた後に流しても赤くしない。ポートが開いているときだけ、止められないものとして失敗に積む。
+
+    .PARAMETER Label
+        サービス名（失敗の一覧に出る）。
+
+    .PARAMETER StoppedText
+        止まっているときに表示する名前。
+
+    .PARAMETER Port
+        サービスのポート。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER DockerState
+        Test-DockerDaemon の結果。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][string]$StoppedText,
+        [Parameter(Mandatory)][int]$Port,
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)]$DockerState
+    )
+
+    if (Test-TcpPort -Port $Port -TimeoutMs $Config.ConnectTimeoutMs) {
+        Add-Failure -List $Failures -Name $Label -Reason "port $Port は開いていますが、docker で止められません ($($DockerState.Reason))"
+        return
+    }
+    Write-Host "  ${StoppedText}: 停止済み (Docker が応答しません)" -ForegroundColor Gray
+}
+
+function Invoke-VoicevoxStop {
+    <#
+    .SYNOPSIS
+        VOICEVOX のコンテナを止め、結果を失敗の一覧へ積む。
+
+    .DESCRIPTION
+        コンテナが動いていないのにポートが開いているときは、別の経路で動かしているものなので止めない。
+        ただし「停止済み」とも言わず、黄色で知らせる。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER DockerState
+        Test-DockerDaemon の結果。
+
+    .PARAMETER CloseTimeoutSec
+        止めた後、ポートが閉じるのを待つ上限。
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)]$DockerState,
+        [int]$CloseTimeoutSec = 5
+    )
+
+    $port = $Config.Ports.Voicevox
+    $container = $Config.VoicevoxContainer
+    if (-not $DockerState.Ok) {
+        Write-DockerDownResult -Label "VOICEVOX" -StoppedText "VOICEVOX (docker)" -Port $port -Config $Config -Failures $Failures -DockerState $DockerState
+        return
+    }
+
+    $listing = Invoke-NativeCapture -FilePath "docker" -ArgumentList @("ps", "--filter", "name=^$container$", "--format", "{{.Names}}") -TimeoutSec 20
+    if (-not $listing.Started -or $listing.TimedOut -or $listing.ExitCode -ne 0) {
+        Add-Failure -List $Failures -Name "VOICEVOX" -Reason "docker ps を読めません"
+        return
+    }
+
+    if (@($listing.StdOut -split "\r?\n" | Where-Object { $_.Trim() -eq $container }).Count -eq 0) {
+        if (Test-TcpPort -Port $port -TimeoutMs $Config.ConnectTimeoutMs) {
+            Write-Host "  VOICEVOX: port $port は開いていますが、コンテナ $container は動いていません。別の経路で動かしているものは止めません" -ForegroundColor Yellow
+        } else {
+            Write-Host "  VOICEVOX (docker): 停止済み" -ForegroundColor Gray
+        }
+        return
+    }
+
+    $exitCode = Invoke-DockerStreaming -ArgumentList @("stop", $container)
+    if ($exitCode -ne 0) {
+        Add-Failure -List $Failures -Name "VOICEVOX" -Reason "docker stop が失敗しました (exit $exitCode)"
+        return
+    }
+    if (-not (Wait-TcpPortClosed -Port $port -TimeoutSec $CloseTimeoutSec -ConnectTimeoutMs $Config.ConnectTimeoutMs)) {
+        Add-Failure -List $Failures -Name "VOICEVOX" -Reason "docker stop は成功しましたが、$CloseTimeoutSec 秒待っても port $port が閉じません"
+        return
+    }
+    Write-Host "  VOICEVOX (docker): 停止" -ForegroundColor Green
+}
+
+function Invoke-RedisStop {
+    <#
+    .SYNOPSIS
+        Redis のコンテナを止め、結果を失敗の一覧へ積む。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .PARAMETER Failures
+        失敗を積む一覧。
+
+    .PARAMETER DockerState
+        Test-DockerDaemon の結果。
+
+    .PARAMETER CloseTimeoutSec
+        止めた後、ポートが閉じるのを待つ上限。
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[pscustomobject]]$Failures,
+        [Parameter(Mandatory)]$DockerState,
+        [int]$CloseTimeoutSec = 5
+    )
+
+    $port = $Config.Ports.Redis
+    if (-not $DockerState.Ok) {
+        Write-DockerDownResult -Label "Redis" -StoppedText "Redis" -Port $port -Config $Config -Failures $Failures -DockerState $DockerState
+        return
+    }
+
+    $exitCode = Invoke-DockerStreaming -ArgumentList @("compose", "stop", "redis") -WorkingDirectory $Config.WsDir
+    if ($exitCode -ne 0) {
+        Add-Failure -List $Failures -Name "Redis" -Reason "docker compose stop が失敗しました (exit $exitCode)"
+        return
+    }
+    if (-not (Wait-TcpPortClosed -Port $port -TimeoutSec $CloseTimeoutSec -ConnectTimeoutMs $Config.ConnectTimeoutMs)) {
+        Add-Failure -List $Failures -Name "Redis" -Reason "docker compose stop は成功しましたが、$CloseTimeoutSec 秒待っても port $port が閉じません"
+        return
+    }
+    Write-Host "  Redis: 停止" -ForegroundColor Green
+}
+
+function Find-ServiceWindowProcess {
+    <#
+    .SYNOPSIS
+        プロセスの一覧から、サービスの窓のものを選ぶ。
+
+    .PARAMETER Processes
+        プロセスの一覧（Id と MainWindowTitle を持つもの）。
+
+    .PARAMETER TitlePattern
+        窓のタイトルの正規表現（Get-SuiteConfig の WindowTitlePattern）。
+
+    .OUTPUTS
+        一致したプロセスの配列
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Processes = @(),
+        [Parameter(Mandatory)][string]$TitlePattern
+    )
+
+    return @($Processes | Where-Object { $_.MainWindowTitle -match $TitlePattern })
+}
+
+function Get-MissingStopOverride {
+    <#
+    .SYNOPSIS
+        差し替えの JSON で stop-services を流すのに足りない項目を返す。
+
+    .DESCRIPTION
+        WHY: 差し替えは、動いている実サービスを巻き込まずにテストするための口。stop はプロセスを本当に
+        止めるので、ポートや窓のパターンが 1 つでも既定のままだと、テストが実のサービスや窓を止めてしまう。
+
+    .PARAMETER Config
+        Get-SuiteConfig の結果。
+
+    .OUTPUTS
+        足りない項目の名前の配列（揃っていれば空）
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $required = @("repo_root", "window_title_pattern") + @($Config.Ports.Keys | Sort-Object | ForEach-Object { "ports.$_" })
+    return @($required | Where-Object { $_ -notin $Config.OverriddenKeys })
+}

@@ -214,6 +214,8 @@ switch ($Command) {
     }
     "stop" {
         & "$ScriptDir\stop-services.ps1" -StopRedis:$StopRedis
+        # WHY: start と同じく、止められなかったことを呼び出し元から見えるようにする。
+        exit $LASTEXITCODE
     }
     "status" {
         & "$ScriptDir\status.ps1"

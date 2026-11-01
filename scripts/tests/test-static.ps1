@@ -99,6 +99,21 @@ Invoke-TestCase "start-and-status-do-not-trust-port-listings" {
     }
 }
 
+Invoke-TestCase "stop-reads-the-port-listing-only-to-find-the-owner" {
+    # 生死の判定は接続で行う。-State Listen は listener を返さない環境があるので使わない。
+    $ast = (Read-ScriptAst -Path (Join-Path $script:ScriptsDir "stop-services.ps1")).Ast
+    $listings = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in @("Get-NetTCPConnection", "netstat") }, $true))
+    Assert-True ($listings.Count -ge 1) "持ち主を探す処理が見つかりません"
+    foreach ($listing in $listings) {
+        $parent = $listing.Parent
+        while ($parent -and $parent -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            $parent = $parent.Parent
+        }
+        Assert-Equal "Find-PortOwner" $parent.Name $listing.Extent.Text
+        Assert-NotMatch $listing.Extent.Text '-State\b'
+    }
+}
+
 Invoke-TestCase "scripts-run-in-pwsh-only" {
     # Windows PowerShell 5.1 へ落とさない。BOM のない UTF-8 の .ps1 を読めず、構文エラーになる。
     foreach ($file in @(Get-Item -LiteralPath (Join-Path $script:ScriptsDir "start-services.ps1"))) {

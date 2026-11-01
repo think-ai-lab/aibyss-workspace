@@ -1,4 +1,4 @@
-# aibyss.ps1 のテスト。写しの横に偽の start-services.ps1 を置いて流すので、実サービスに触らない。
+# aibyss.ps1 のテスト。写しの横に偽の start-services.ps1 と stop-services.ps1 を置いて流すので、実サービスに触らない。
 param([string]$ResultPath = "")
 
 . (Join-Path $PSScriptRoot "_harness.ps1")
@@ -6,10 +6,10 @@ param([string]$ResultPath = "")
 function New-AibyssCopy {
     <#
     .SYNOPSIS
-        aibyss.ps1 の写しと、偽の start-services.ps1 を一時ディレクトリに置く。
+        aibyss.ps1 の写しと、偽の start-services.ps1 と stop-services.ps1 を一時ディレクトリに置く。
 
     .PARAMETER ExitCode
-        偽の start-services.ps1 の終了コード。
+        偽のスクリプトの終了コード。
 
     .OUTPUTS
         PSCustomObject（Script, ArgsPath）
@@ -25,6 +25,12 @@ param([string]`$Mode, [switch]`$NoVoicevox, [switch]`$Irodori, [switch]`$DryRun)
 exit $ExitCode
 "@
     Set-Content -LiteralPath (Join-Path $sandbox "start-services.ps1") -Value $stub -Encoding UTF8
+    $stopStub = @"
+param([switch]`$StopRedis)
+"StopRedis=`$StopRedis" | Set-Content -LiteralPath '$argsPath' -Encoding UTF8
+exit $ExitCode
+"@
+    Set-Content -LiteralPath (Join-Path $sandbox "stop-services.ps1") -Value $stopStub -Encoding UTF8
     return [pscustomobject]@{ Script = $copyPath; ArgsPath = $argsPath }
 }
 
@@ -59,6 +65,24 @@ Invoke-TestCase "start-defaults-to-dev-without-dry-run" {
     $received = Get-Content -LiteralPath $copy.ArgsPath -Raw
     Assert-Match $received 'Mode=dev'
     Assert-Match $received 'DryRun=False'
+}
+
+Invoke-TestCase "stop-failure-is-propagated" {
+    $copy = New-AibyssCopy -ExitCode 1
+    Assert-Equal 1 (Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("stop")).ExitCode
+}
+
+Invoke-TestCase "stop-success-is-0" {
+    $copy = New-AibyssCopy -ExitCode 0
+    Assert-Equal 0 (Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("stop")).ExitCode
+}
+
+Invoke-TestCase "stop-passes-the-option" {
+    $copy = New-AibyssCopy -ExitCode 0
+    [void](Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("stop", "-StopRedis"))
+    Assert-Match (Get-Content -LiteralPath $copy.ArgsPath -Raw) 'StopRedis=True'
+    [void](Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("stop"))
+    Assert-Match (Get-Content -LiteralPath $copy.ArgsPath -Raw) 'StopRedis=False'
 }
 
 Invoke-TestCase "no-arguments-shows-help-and-exits-0" {

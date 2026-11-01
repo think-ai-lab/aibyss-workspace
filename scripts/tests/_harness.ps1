@@ -241,6 +241,26 @@ function Get-FreeTcpPort {
     }
 }
 
+function New-ReservedTcpPort {
+    <#
+    .SYNOPSIS
+        空きの高位ポートを bind だけして押さえ、番号を返す。接続は拒否される（閉じたポートと同じ）。
+
+    .DESCRIPTION
+        WHY: stop-services はポートが開いていれば持ち主を止める。Get-FreeTcpPort は番号を返した時点で
+        手放すので、閉じているはずのポートを別のプログラムが偶然使い始めると、それを止めてしまう。
+        listen せずに持ち続ければ、テストの間は他のプログラムがこのポートを使えない。
+
+    .OUTPUTS
+        int
+    #>
+    $socket = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+    $socket.ExclusiveAddressUse = $true
+    $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0))
+    $script:FakeServers.Add($socket)
+    return $socket.LocalEndPoint.Port
+}
+
 function Start-FakeTcpListener {
     <#
     .SYNOPSIS
@@ -343,6 +363,10 @@ function Stop-FakeServers {
     foreach ($server in $script:FakeServers) {
         if ($server -is [System.Net.Sockets.TcpListener]) {
             $server.Stop()
+            continue
+        }
+        if ($server -is [System.Net.Sockets.Socket]) {
+            $server.Dispose()
             continue
         }
         try { $server.Listener.Stop() } catch { $null = $_ }

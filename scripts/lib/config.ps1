@@ -30,6 +30,7 @@ function Get-SuiteConfig {
           lan_timeout_ms      LAN 側への接続を待つ上限
           pwsh_command        サービスの窓を開くコマンド（pwsh がない状況を再現するため。
                               pwsh は起動時に自分の場所を PATH へ足すので、PATH からは外せない）
+          window_title_pattern stop が閉じる窓のタイトルの正規表現（テストから実の窓へ届かないように）
 
     .PARAMETER ScriptsDir
         scripts ディレクトリの場所（呼び出し元の $PSScriptRoot）。
@@ -39,7 +40,8 @@ function Get-SuiteConfig {
 
     .OUTPUTS
         PSCustomObject。Ports は Redis, Voicevox, C2Dev, C2Prod, V2Dev, V2Prod, Irodori。
-        PortProblems は読めないポートの設定（Key, Service, Reason）の一覧
+        PortProblems は読めないポートの設定（Key, Service, Reason）の一覧。
+        OverriddenKeys は差し替えた項目の名前（repo_root, window_title_pattern, ports.<キー>）の一覧
     #>
     param(
         [Parameter(Mandatory)][string]$ScriptsDir,
@@ -50,22 +52,26 @@ function Get-SuiteConfig {
     $repoRoot = Split-Path -Parent $wsDir
     $ports = @{ Redis = 6379; Voicevox = 15021; C2Dev = 8101; C2Prod = 8100; V2Dev = 3200; V2Prod = 3200; Irodori = 18080 }
     $overriddenPorts = [System.Collections.Generic.HashSet[string]]::new()
+    $overriddenKeys = [System.Collections.Generic.HashSet[string]]::new()
     # C2 は sqlite-vec や Embedding Deriver の初期化があり、irodori はモデルの読み込みがあるので長めに待つ。
     $waitSec = @{ Voicevox = 60; Irodori = 180; C2 = 90; V2 = 60 }
     $lanAddresses = $null
     $connectTimeoutMs = 1000
     $lanTimeoutMs = 500
     $pwshCommand = "pwsh"
+    # start-services.ps1 が開く窓のタイトル（aibyss-c2-dev など）。bat の窓のタイトル aibyss には一致しない。
+    $windowTitlePattern = "^aibyss-(c2|v2|irodori)-"
 
     if ($OverridesPath) {
         $overrides = Get-Content -LiteralPath $OverridesPath -Raw | ConvertFrom-Json -AsHashtable
         foreach ($key in $overrides.Keys) {
             switch ($key) {
-                "repo_root"          { $repoRoot = [string]$overrides[$key] }
+                "repo_root"          { $repoRoot = [string]$overrides[$key]; [void]$overriddenKeys.Add($key) }
                 "lan_addresses"      { $lanAddresses = @($overrides[$key]) }
                 "connect_timeout_ms" { $connectTimeoutMs = [int]$overrides[$key] }
                 "lan_timeout_ms"     { $lanTimeoutMs = [int]$overrides[$key] }
                 "pwsh_command"       { $pwshCommand = [string]$overrides[$key] }
+                "window_title_pattern" { $windowTitlePattern = [string]$overrides[$key]; [void]$overriddenKeys.Add($key) }
                 { $_ -in @("ports", "default_ports") } {
                     foreach ($name in $overrides[$key].Keys) {
                         # V2 は dev と prod の両方をまとめて差し替える略記。
@@ -74,6 +80,7 @@ function Get-SuiteConfig {
                                 throw "overrides の $key に知らないキーがあります: $name"
                             }
                             $ports[$target] = [int]$overrides[$key][$name]
+                            [void]$overriddenKeys.Add("ports.$target")
                             if ($key -eq "ports") {
                                 [void]$overriddenPorts.Add($target)
                             }
@@ -131,6 +138,8 @@ function Get-SuiteConfig {
         L2Dir             = Join-Path $repoRoot "aibyss-lab-lounge"
         Ports             = $ports
         PortProblems      = $portProblems.ToArray()
+        OverriddenKeys    = @($overriddenKeys)
+        WindowTitlePattern = $windowTitlePattern
         WaitSec           = $waitSec
         LanAddresses      = $lanAddresses
         ConnectTimeoutMs  = $connectTimeoutMs
