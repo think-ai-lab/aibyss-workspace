@@ -72,6 +72,190 @@ flowchart LR
 | [`docs/handoff/`](docs/handoff/) | **引き継ぎメモ**（スプリント間の設計判断・背景情報） |
 | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) | 全サービス共通の Event Envelope スキーマ |
 | [`specs/examples/`](specs/examples/) | イベント type ごとの JSON サンプル |
+| [`scripts/`](scripts/) | **起動・状態確認・点検のコマンド**（`aibyss.ps1`, `check-all.ps1`, スモークテスト。判定の部品は `lib/`、そのテストは `tests/`） |
+
+---
+
+## 港の制御卓（起動・状態確認・点検）
+
+Suite の起動と点検は `scripts/` のコマンドで行います。どのコマンドも、成否を**終了コード**で返します。緑の表示を信じて配信に入り、無音で初めて気づく、という事故を防ぐためです。
+
+### 前提
+
+| 必要なもの | 用途 | 備考 |
+|---|---|---|
+| [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)（`pwsh`） | 全スクリプト | Windows PowerShell 5.1 では動きません（BOM のない UTF-8 の `.ps1` を読めないため）。`winget install Microsoft.PowerShell` で入ります |
+| Docker Desktop | Redis / VOICEVOX | 動いていないと `start` は即 `exit 1` になります |
+| uv / pnpm / Node.js | 各サービスとテスト | Node.js の版は V2 の `package.json` の `engines` に従います |
+
+### 起動する — `aibyss.ps1 start`
+
+```powershell
+.\scripts\aibyss.ps1 start               # dev で起動（既定）
+.\scripts\aibyss.ps1 start prod          # prod で起動
+.\scripts\aibyss.ps1 start dev -Irodori  # irodori-TTS サイドカーも起動（GPU）
+.\scripts\aibyss.ps1 start -DryRun       # 何も変えずに、手順と判定だけを表示
+```
+
+Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いているかを確かめます。L2（`run_loop`）は対話的なので、案内に出る `l2-start-dev.bat` / `l2-start-prod.bat` で別途起動します。
+
+| 確かめること | 失敗の扱い |
+|---|---|
+| `docker info` が応答する | 即 `exit 1`（一覧に Docker と Redis） |
+| Redis: 毎回 `docker compose up -d --wait --wait-timeout 60 redis` | 即 `exit 1`（C2 や V2 の窓を開かない） |
+| VOICEVOX: `/version` が固定版（ポートが開いていても版を見る） | 一覧に積む |
+| C2 / V2: `/health` が 200。起動済みでスキップするのもこのときだけ | listen 中で 503 なら窓を開かず一覧に積む |
+| 認証のないポート（6379, 15021, 8100, 8101）が `127.0.0.1` へ繋がり、LAN 側のアドレスへは繋がらない | 一覧に積む（Docker の分は `docker ps` の Ports も見る） |
+| V2 の 3200 も同じ（`V2_HUD_HOST` が未指定のときだけ） | 一覧に積む |
+
+失敗は集計して最後に赤い一覧で出します。起動の失敗には、Windows の除外ポートレンジ（`netsh int ipv4 show excludedportrange protocol=tcp`）の該当行を添えます。
+
+```text
+════════════════════════════════════════════════════════════
+ 起動できていません (2 件)
+════════════════════════════════════════════════════════════
+[FAIL] C2: port 8101 は listen 中ですが /health が 200 ではありません (HTTP 503 status=degraded reason=consumer_stale last_read_age_sec=12.3)
+       動いているプロセスを止めてから流し直してください (aibyss stop)
+[FAIL] VOICEVOX: docker run が失敗しました (exit 125)
+       port 15021 は Windows の除外レンジに入っています (excludedportrange: 15000       15099)
+```
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 失敗 0 件（`-DryRun` なら、問題が見つからなかった） |
+| 1 | 失敗あり。赤い一覧を見る |
+
+Stream Deck やダブルクリック用に `scripts/aibyss-start-dev.bat`, `aibyss-start-prod.bat`, `aibyss-stop.bat` があります。呼び出し元が窓を隠していても新しい窓で開き、終わっても閉じないので、赤い一覧を読めます。
+
+### 状態を見る — `aibyss.ps1 status`
+
+```powershell
+.\scripts\aibyss.ps1 status
+```
+
+```text
+  Redis              port 6379  : 起動
+  VOICEVOX           port 15021 : 起動 (0.26.0)
+  irodori-TTS        port 18080 : 正常
+  C2 (prod)          port 8100  : 停止
+  C2 (dev)           port 8101  : 正常 (最後の読み取り 1.2 秒前)
+  V2 HUD             port 3200  : 正常
+    OBS などからの接続 : 8 件 (同じ機械から 1 件)
+
+Redis:
+  redis_version : 7.4.12
+  aibyss:events : XLEN 1234
+    cg-c2-prod     lag 0 / pending 0 / consumers 1
+    cg-v2          lag 0 / pending 0 / consumers 1
+  aibyss:events-dev : XLEN 56
+    cg-c2-dev      lag 0 / pending 0 / consumers 1
+    cg-v2          lag 0 / pending 0 / consumers 1
+```
+
+- C2 と V2 は `/health` で見ます。**ポートが開いていても、consumer が止まっていれば「異常」と出ます**（`consumer_stopped`, `consumer_stale`, `redis.sub=false` など）
+- 「異常 ※ HTTP 404」は、`/health` のない古いプロセスが動いているときです。再起動してください
+- `lag` が増え続けているなら、その group の読み手が止まっています
+- Redis へ流すのは `INFO server`, `XLEN`, `XINFO GROUPS` だけです。実発話や端末名が出るコマンドは流しません
+
+### OBS を別の PC で動かすとき
+
+HUD は認証がないので、既定では同じ機械からしか見えません。OBS を別の PC で動かすときは、V2 の `.env` に `V2_HUD_HOST=0.0.0.0` を書き、Firewall で 3200 の受信元を OBS の PC に絞ります。
+
+`aibyss status` の「OBS などからの接続」が 0 件のままなら、OBS の PC は繋がっていません。次の順に確かめます。`192.0.2.10` は HUD を動かしている機械のアドレスに読み替えます（2 と 3 は OBS の PC が macOS の場合の例）。
+
+1. **HUD の機械で接続数を見る。**
+
+   ```powershell
+   .\scripts\aibyss.ps1 status
+   ```
+
+2. **OBS の PC から HUD へ届くかを確かめる。** タイムアウトするなら、Firewall かネットワークで止まっています。
+
+   ```bash
+   curl -s --max-time 3 http://192.0.2.10:3200/health
+   ```
+
+3. **OBS の PC の送信元アドレスが、Firewall の許可先と同じかを確かめる。** Wi-Fi と有線の両方が繋がっている PC では、HUD へ向かう通信が思っていたのとは別の NIC から出ることがあります。
+
+   ```bash
+   route -n get 192.0.2.10 | grep interface   # HUD へ向かう通信が出ていく NIC（例: en0）
+   ipconfig getifaddr en0                     # その NIC のアドレス。HUD の機械の Firewall ではこれを許可する
+   ```
+
+### 1 往復を確かめる — スモークテスト
+
+```powershell
+.\scripts\smoke-real-e2e.ps1              # ダミーモード（API キー不要、課金なし）
+.\scripts\smoke-real-e2e.ps1 -Mode real   # real STT + LLM + TTS
+.\scripts\smoke-grounded-e2e.ps1          # RAG の on / off（real LLM を呼ぶので課金あり）
+```
+
+C2 と V2 を起動した状態で流します。既定の向き先は dev（C2 は `http://127.0.0.1:8101`、ストリームは `aibyss:events-dev`）で、発話は本番の正史に残りません。本番へ流すときは、向き先を明示して `-AllowProd` を付けます。
+
+```powershell
+.\scripts\smoke-real-e2e.ps1 -C2Url http://127.0.0.1:8100 -StreamKey aibyss:events -AllowProd
+```
+
+判定は全体の件数を持ちません（補助イベントは機能の追加で増えるため）。見るのは次の 3 つです。
+
+- `utterance.final`, `llm.final`, `tts.done` が各 1 件
+- V2 が動いているなら、`links` に `tts.done` を持つ `hud.caption` が 1 件（V2 が動いていなければ判定しない）
+- `stream_idx` が 0 からの連番
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | PASS |
+| 1 | FAIL（`/health` が 200 でない、エミッタの失敗、判定の失敗） |
+| 2 | 本番への実行を拒否（`-AllowProd` なし、または C2 とストリームの食い違い） |
+
+スモークの間だけ環境を変え、終わると元へ戻します。同じシェルで続けて `run_loop` を流しても `L2_USE_REAL_*` は残りません。実際の OBS へも接続しません（`L2_OBS_WS_URL` を空文字にします）。LangSmith は止め、継承した LLM の接続先は外します。
+
+### 全リポのテスト — `check-all.ps1`
+
+```powershell
+.\scripts\check-all.ps1            # L2, C2, V2, WS を全部流す
+.\scripts\check-all.ps1 -Only ws   # 絞る（l2, c2, v2, ws をカンマ区切り）
+```
+
+| リポ | 流すもの |
+|---|---|
+| L2, C2 | `uv run --frozen --all-extras pytest`, `uv lock --check` |
+| V2 | `node -v`（`engines` を満たさなければ失敗）, `pnpm typecheck`, `pnpm test` |
+| WS | `scripts/tests/run-all.ps1` |
+
+無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。
+
+判定は junit と json の結果ファイルで行い、失敗の集合を [`scripts/known-failures.json`](scripts/known-failures.json) と比べます。
+
+| 状況 | 結果 |
+|---|---|
+| 失敗が既知のものだけ | `exit 0` |
+| 既知にない失敗がある（`[NEW]`） | `exit 1` |
+| 既知なのに失敗しなかった（`[RESOLVED]`） | `exit 1`。直っているので一覧から消してください |
+| 流せなかった（ツールがない、結果ファイルがない、時間切れ） | `exit 1` |
+
+既知の失敗の ID は、`reports/check-all/report.json` の `failures` からそのまま写せます。各コマンドの出力も同じ場所に `<リポ>-<ツール>.log` として残ります（`reports/` は git の対象外です）。
+
+### スクリプト自身のテスト
+
+```powershell
+pwsh -File .\scripts\tests\run-all.ps1
+```
+
+判定の部品は `scripts/lib/` にあり、`scripts/tests/` のテストから流します。pwsh だけで動きます（Pester は不要）。動いている実サービスには触りません。ポートは OS に空きを選ばせた高位ポート、C2 や V2 は loopback の偽の HTTP サーバ（`System.Net.HttpListener`）、LAN 側のアドレスは `127.0.0.2`、`docker` や `uv` は `PATH` の先頭に置いた偽物（`scripts/tests/fake-tools/`）です。
+
+### トラブルシュート
+
+| 症状 | 確かめること |
+|---|---|
+| `[FAIL] Docker` | Docker Desktop を起動してから流し直す |
+| `[FAIL] C2` / `[FAIL] V2` で `HTTP 404` | `/health` のない古いプロセスが動いている。`aibyss stop` で止めてから流し直す |
+| `[FAIL] C2` で `.env.dev` がない | `cp .env.dev.example .env.dev`（V2 は `cp .env.example .env.dev` して `REDIS_STREAM_KEY` を変更） |
+| `/health` が `disabled` | そのサービスの `.env` の `REDIS_URL` が空で、イベントを受け取っていない |
+| `[FAIL] VOICEVOX` で版が違う | `docker rm -f aibyss-voicevox` で古いコンテナを消してから流し直す |
+| `excludedportrange` の行が添えられている | そのポートは Windows が予約していて bind できない。別のポートへ変えるか、予約を解放する |
+| `[FAIL] Redis` で LAN 側から繋がる | `docker-compose.yml` の `ports` が `127.0.0.1:` で始まっているかを見る |
+| スモークが exit 2 | 本番を指している。意図どおりなら `-AllowProd` を付ける |
 
 ---
 
@@ -175,7 +359,7 @@ docker compose exec redis redis-cli ping   # -> PONG
 
 ```powershell
 cd aibyss-coral-chronicle
-uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 ```
 
 成功ログ: `Consumer Group 'cg-c2' を確認/作成しました`
