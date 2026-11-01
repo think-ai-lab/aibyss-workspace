@@ -159,6 +159,24 @@ Invoke-TestCase "known-failures-file-is-valid-and-has-the-v2-type-errors" {
     Assert-Equal 0 @($known["l2"]).Count
 }
 
+Invoke-TestCase "documents-do-not-open-c2-to-the-lan" {
+    # C2 の API は認証がない。手順書のとおりに --host 0.0.0.0 で起動すると、発話の読み取りと正史への書き込みが
+    # LAN へ出る。aibyss start はこの状態を赤くするので、文書と点検も食い違う。
+    $wsDir = Split-Path -Parent $script:ScriptsDir
+    $git = Invoke-NativeCapture -FilePath "git" -ArgumentList @("-C", $wsDir, "ls-files", "-z", "--", "*.md")
+    if ($git.Started -and $git.ExitCode -eq 0) {
+        $documents = @($git.StdOut -split "`0" | Where-Object { $_ } | ForEach-Object { Join-Path $wsDir $_ })
+    } else {
+        # git のない写しでは、ディレクトリの .md を全部見る。
+        $documents = @(Get-ChildItem -LiteralPath $wsDir -Recurse -File -Filter "*.md" | ForEach-Object { $_.FullName })
+    }
+    Assert-True ($documents.Count -ge 10) "文書が見つかりません: $($documents.Count)"
+    foreach ($document in $documents) {
+        $text = Get-Content -LiteralPath $document -Raw -Encoding UTF8
+        Assert-NotMatch "$text" '--host\s+0\.0\.0\.0' (Split-Path -Leaf $document)
+    }
+}
+
 Invoke-TestCase "scripts-hold-nothing-private" {
     # 公開するリポジトリなので、手元のドライブのパスや実際の LAN のアドレスを書かない。例示は 192.0.2.x を使う。
     $drivePath = '(?<![A-Za-z])T:[\\/]'

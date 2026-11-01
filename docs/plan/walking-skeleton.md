@@ -168,7 +168,7 @@ v0.1 では UUIDv4 など任意文字列で仮実装してよいが、`trace_id`
 
 ```
 1. Redis   (aibyss-workspace)       docker compose up -d
-2. C2      (aibyss-coral-chronicle) uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+2. C2      (aibyss-coral-chronicle) uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 3. V2      (aibyss-nautilus-v2)     pnpm dev
 4. L2      (aibyss-lab-lounge)      uv run python -m lab_lounge.emitter "テキスト"
 ```

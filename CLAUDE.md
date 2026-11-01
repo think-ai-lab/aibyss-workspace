@@ -99,10 +99,10 @@ utterance.final → llm.final → tts.done → hud.caption
 
 ```
 1. Redis    ← aibyss-workspace: docker compose up -d
-2. VOICEVOX ← docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
+2. VOICEVOX ← docker run --rm -p 127.0.0.1:15021:50021 voicevox/voicevox_engine:cpu-0.26.0
    (任意) irodori-TTS サイドカー ← aibyss-lab-lounge: scripts\run_irodori_sidecar.ps1 (GPU, port 18080)
    ※ 一括起動は aibyss-workspace: scripts\aibyss.ps1 start [-Irodori]
-3. C2       ← aibyss-coral-chronicle: uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+3. C2       ← aibyss-coral-chronicle: uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 4. V2       ← aibyss-nautilus-v2: pnpm dev
 5. L2       ← aibyss-lab-lounge: uv run python -m lab_lounge.emitter "テキスト"
 ```
@@ -118,7 +118,7 @@ L2_TTS_PROVIDER=voicevox
 L2_TTS_VOICE=89
 L2_TTS_SPEAKER=Voidoll
 L2_TTS_OUTPUT_DIR=./data/audio
-L2_TTS_VOICEVOX_URL=http://localhost:50021
+L2_TTS_VOICEVOX_URL=http://127.0.0.1:15021
 L2_ENABLE_RAG=false
 L2_RAG_TOP_K=3
 L2_KB_PATH=./data/index

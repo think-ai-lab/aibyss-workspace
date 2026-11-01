@@ -72,7 +72,7 @@ docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
 cd aibyss-coral-chronicle
 cp .env.example .env           # 初回のみ
 uv sync
-uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 ```
 
 成功ログ: `Consumer Group 'cg-c2' を確認/作成しました`  

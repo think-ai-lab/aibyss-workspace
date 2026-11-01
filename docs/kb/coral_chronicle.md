@@ -75,7 +75,7 @@ GET /timeline?stream_id=<stream_id>
 
 ```bash
 cd aibyss-coral-chronicle
-uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 ```
 
 起動ログに以下が出れば Consumer 準備完了:
