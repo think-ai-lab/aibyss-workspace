@@ -186,8 +186,26 @@ function New-CheckFixture {
     .PARAMETER VitestFail
         vitest を失敗させる。
 
+    .PARAMETER VitestExit
+        vitest の終了コード（VitestFail なしのとき）。
+
+    .PARAMETER VitestReport
+        vitest のレポートの本文。空なら成否に合わせて作る。
+
+    .PARAMETER NoVitestReport
+        vitest に結果ファイルを書かせない。
+
+    .PARAMETER TscOutput
+        pnpm typecheck の標準出力。
+
+    .PARAMETER TscExit
+        pnpm typecheck の終了コード。
+
     .PARAMETER NodeVersion
         node -v の出力。
+
+    .PARAMETER NodeExit
+        node -v の終了コード。
 
     .PARAMETER Engines
         package.json の engines.node。空なら書かない。
@@ -199,13 +217,19 @@ function New-CheckFixture {
         uv lock --check の終了コード。
 
     .OUTPUTS
-        PSCustomObject（Dir, RepoRoot, ReportDir, KnownPath, Scenario）
+        PSCustomObject（Dir, RepoRoot, V2Dir, ReportDir, KnownPath, Scenario）
     #>
     param(
         [string]$L2Junit = $script:JunitAllPass,
         [int]$L2ExitCode = 0,
         [switch]$VitestFail,
+        [int]$VitestExit = 0,
+        [string]$VitestReport = "",
+        [switch]$NoVitestReport,
+        [string]$TscOutput = $script:KnownTscOutput,
+        [int]$TscExit = 2,
         [string]$NodeVersion = "v26.13.0",
+        [int]$NodeExit = 0,
         [string]$Engines = ">=24",
         [hashtable]$Known = $null,
         [int]$UvLockExit = 0
@@ -228,7 +252,8 @@ function New-CheckFixture {
     $c2JunitPath = Join-Path $fixtures "c2.xml"
     $vitestPath = Join-Path $fixtures "vitest.json"
     Set-Content -LiteralPath $c2JunitPath -Value $script:JunitAllPass -Encoding UTF8
-    Set-Content -LiteralPath $vitestPath -Value (ConvertTo-VitestReport -Root $v2Dir -FailFile:$VitestFail) -Encoding UTF8
+    $vitestBody = if ($VitestReport) { $VitestReport } else { ConvertTo-VitestReport -Root $v2Dir -FailFile:$VitestFail }
+    Set-Content -LiteralPath $vitestPath -Value $vitestBody -Encoding UTF8
 
     $l2Rule = @{ match = "pytest .*l2-pytest\.xml"; exit = $L2ExitCode; stdout = "==== 999 passed in 0.1s ====`n" }
     if ($L2Junit) {
@@ -238,16 +263,22 @@ function New-CheckFixture {
         $l2Rule["copy_to_arg"] = "--junitxml=(.+)"
     }
 
+    $vitestRule = @{ match = "^test --reporter=json"; exit = $(if ($VitestFail) { 1 } else { $VitestExit }) }
+    if (-not $NoVitestReport) {
+        $vitestRule["copy_from"] = $vitestPath
+        $vitestRule["copy_to_arg"] = "--outputFile=(.+)"
+    }
+
     $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv @("PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") -Rules @{
         uv   = @(
             $l2Rule,
             @{ match = "pytest .*c2-pytest\.xml"; copy_from = $c2JunitPath; copy_to_arg = "--junitxml=(.+)" },
             @{ match = "^lock --check"; exit = $UvLockExit }
         )
-        node = @(@{ match = "^-v"; stdout = "$NodeVersion`n" })
+        node = @(@{ match = "^-v"; stdout = "$NodeVersion`n"; exit = $NodeExit })
         pnpm = @(
-            @{ match = "^typecheck --pretty false"; exit = 2; stdout = $script:KnownTscOutput },
-            @{ match = "^test --reporter=json"; exit = $(if ($VitestFail) { 1 } else { 0 }); copy_from = $vitestPath; copy_to_arg = "--outputFile=(.+)" }
+            @{ match = "^typecheck --pretty false"; exit = $TscExit; stdout = $TscOutput },
+            $vitestRule
         )
     }
 
@@ -264,7 +295,7 @@ function New-CheckFixture {
     $knownPath = Join-Path $sandbox "known.json"
     $Known | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $knownPath -Encoding UTF8
 
-    return [pscustomobject]@{ Dir = $sandbox; RepoRoot = $repoRoot; ReportDir = (Join-Path $sandbox "report"); KnownPath = $knownPath; Scenario = $scenario }
+    return [pscustomobject]@{ Dir = $sandbox; RepoRoot = $repoRoot; V2Dir = $v2Dir; ReportDir = (Join-Path $sandbox "report"); KnownPath = $knownPath; Scenario = $scenario }
 }
 
 function Invoke-CheckAll {
@@ -290,6 +321,41 @@ function Invoke-CheckAll {
     $reportPath = Join-Path $Fixture.ReportDir "report.json"
     $report = if (Test-Path -LiteralPath $reportPath) { Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
     return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Report = $report }
+}
+
+function Assert-NewFailure {
+    <#
+    .SYNOPSIS
+        exit 1 で、その ID が既知にない失敗として出ていることを確かめる。
+
+    .PARAMETER Run
+        Invoke-CheckAll の結果。
+
+    .PARAMETER Id
+        失敗の ID。
+    #>
+    param($Run, [string]$Id)
+    Assert-Equal 1 $Run.ExitCode $Run.Text
+    Assert-True ($Id -in @($Run.Report.new)) "$Id がありません: $(@($Run.Report.new) -join ' | ')"
+}
+
+function Set-StaleReport {
+    <#
+    .SYNOPSIS
+        前回の実行の良い結果を ReportDir に置く。
+
+    .PARAMETER ReportDir
+        結果を置くディレクトリ。
+
+    .PARAMETER Name
+        ファイル名。
+
+    .PARAMETER Body
+        本文。
+    #>
+    param([string]$ReportDir, [string]$Name, [string]$Body)
+    New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $ReportDir $Name) -Value $Body -Encoding UTF8
 }
 
 Invoke-TestCase "all-known-exits-0" {
@@ -429,6 +495,13 @@ Invoke-TestCase "missing-junit-is-a-failure" {
     Assert-True ("l2::pytest::no-report" -in @($run.Report.new))
 }
 
+Invoke-TestCase "stale-junit-is-not-read-as-this-run" {
+    # 前回の良い結果が残っていても、今回書かれなければ流れなかったものとして扱う。
+    $fixture = New-CheckFixture -L2Junit ""
+    Set-StaleReport -ReportDir $fixture.ReportDir -Name "l2-pytest.xml" -Body $script:JunitAllPass
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "l2::pytest::no-report"
+}
+
 Invoke-TestCase "pytest-interrupted-is-a-failure-even-with-a-clean-report" {
     $fixture = New-CheckFixture -L2ExitCode 2
     $run = Invoke-CheckAll -Fixture $fixture
@@ -466,11 +539,46 @@ Invoke-TestCase "vitest-failure-is-a-failure" {
     Assert-True ("v2::vitest::src/__tests__/a.test.ts::group second" -in @($run.Report.new))
 }
 
+Invoke-TestCase "stale-vitest-report-is-not-read-as-this-run" {
+    $fixture = New-CheckFixture -NoVitestReport
+    Set-StaleReport -ReportDir $fixture.ReportDir -Name "v2-vitest.json" -Body (ConvertTo-VitestReport -Root $fixture.V2Dir)
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::vitest::no-report"
+}
+
+Invoke-TestCase "vitest-without-any-tests-is-a-failure" {
+    $fixture = New-CheckFixture -VitestReport '{"success":true,"numTotalTests":0,"testResults":[]}'
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::vitest::no-tests"
+}
+
+Invoke-TestCase "vitest-exit-1-with-all-passed-is-a-failure" {
+    # unhandled rejection は全 assertion が passed のまま exit 1 になる。見分けられるのは終了コードだけ。
+    $fixture = New-CheckFixture -VitestExit 1
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::vitest::exit-1"
+}
+
+Invoke-TestCase "typecheck-crash-without-readable-lines-is-a-failure" {
+    # 既知が空のときに、読める行がないまま落ちたものを緑にしない。
+    $known = @{ l2 = @(); c2 = @(); ws = @(); v2 = @() }
+    $fixture = New-CheckFixture -TscOutput "FATAL ERROR: heap out of memory`n" -TscExit 134 -Known $known
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::typecheck::exit-134"
+}
+
 Invoke-TestCase "old-node-is-a-failure" {
     $fixture = New-CheckFixture -NodeVersion "v18.20.0"
     $run = Invoke-CheckAll -Fixture $fixture
     Assert-Equal 1 $run.ExitCode $run.Text
     Assert-True ("v2::node::engines" -in @($run.Report.new))
+}
+
+Invoke-TestCase "unreadable-engines-is-a-failure" {
+    # 読めない範囲を「満たす」と扱わない。
+    $fixture = New-CheckFixture -Engines "lts/*"
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::node::engines-unreadable"
+}
+
+Invoke-TestCase "node-version-that-exits-non-zero-is-a-failure" {
+    $fixture = New-CheckFixture -NodeExit 1
+    Assert-NewFailure -Run (Invoke-CheckAll -Fixture $fixture) -Id "v2::node::unreadable"
 }
 
 Invoke-TestCase "no-engines-field-is-only-noted" {
@@ -552,6 +660,21 @@ Invoke-TestCase "ws-tests-without-a-result-file-fail" {
     $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
     Assert-Equal 1 $result.ExitCode $result.StdOut
     Assert-Match $result.StdOut 'ws::pwsh::no-report'
+}
+
+Invoke-TestCase "stale-ws-result-is-not-read-as-this-run" {
+    $copy = New-WsCheckCopy -RunnerBody "exit 0"
+    Set-StaleReport -ReportDir $copy.ReportDir -Name "ws-pwsh.json" -Body '{"total":3,"failed":[]}'
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
+    Assert-Equal 1 $result.ExitCode $result.StdOut
+    Assert-Match $result.StdOut 'ws::pwsh::no-report'
+}
+
+Invoke-TestCase "ws-exit-1-without-failed-names-is-a-failure" {
+    $copy = New-WsCheckCopy -RunnerBody "'{""total"":3,""failed"":[]}' | Set-Content -LiteralPath `$ResultPath -Encoding UTF8; exit 1"
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Only", "ws", "-KnownFailuresPath", $copy.KnownPath, "-ReportDir", $copy.ReportDir)
+    Assert-Equal 1 $result.ExitCode $result.StdOut
+    Assert-Match $result.StdOut 'ws::pwsh::exit-1'
 }
 
 Complete-TestFile -ResultPath $ResultPath
