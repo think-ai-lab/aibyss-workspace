@@ -47,7 +47,7 @@ function Invoke-NativeCapture {
     }
 
     $encoding = [System.Text.UTF8Encoding]::new($false)
-    $startInfo =[System.Diagnostics.ProcessStartInfo]::new($command.Source)
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($command.Source)
     foreach ($argument in $ArgumentList) {
         $startInfo.ArgumentList.Add($argument)
     }
