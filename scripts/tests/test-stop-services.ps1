@@ -90,7 +90,11 @@ $script:RealServiceShapes = @(
     # irodori-TTS
     @{ Name = "uv.exe"; CommandLine = '"C:\work\bin\uv.exe" run --directory C:\work\irodori --no-sync python C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' },
     @{ Name = "python.exe"; CommandLine = '"C:\work\irodori\.venv\Scripts\python.exe" C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' },
-    @{ Name = "python.exe"; CommandLine = '"C:\work\python\cpython-3.10\python.exe" C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' }
+    @{ Name = "python.exe"; CommandLine = '"C:\work\python\cpython-3.10\python.exe" C:\work\repos\aibyss-lab-lounge\sidecar\irodori_server.py --port 18080 --models vd' },
+    # V2 の起動の別の書き方。起動の仕方によっては行末に空白が残り、絶対パスで渡すと区切りが円記号で引用符が付く。
+    # 見分けられないと、動いている V2 を別のプログラムと言って止められない。
+    @{ Name = "node.exe"; CommandLine = 'node   "C:\work\repos\aibyss-nautilus-v2\node_modules\.bin\\..\.pnpm\tsx@4.21.0\node_modules\tsx\dist\cli.mjs" src/server.ts ' },
+    @{ Name = "node.exe"; CommandLine = '"C:\Program Files\nodejs\node.exe" "C:\work\repos\aibyss-nautilus-v2\src\server.ts"' }
 )
 
 # サービスに似ていても止めてはいけないものの形。
@@ -110,8 +114,16 @@ $script:NotServiceShapes = @(
     # V2 のテスト
     @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\vitest\vitest.mjs" run src/__tests__/server.routes.test.ts' },
     @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\vitest\vitest.mjs" run' },
+    # V2 のリポジトリで同じファイルを引数に取る別のツール。行末まで比べるので、後ろに引数があれば外れる。
+    @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\eslint\bin\eslint.js" src/server.ts --fix' },
+    # 名前の一部が src のディレクトリ（サービスの src/server.ts ではない）
+    @{ Name = "node.exe"; CommandLine = 'node "C:\work\repos\aibyss-nautilus-v2\node_modules\tsx\dist\cli.mjs" oldsrc/server.ts' },
+    # C2 のパッケージを読むだけの python（uvicorn へ渡すアプリの指定ではない）
+    @{ Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-coral-chronicle\.venv\Scripts\python.exe" -c "import coral_chronicle"' },
     # irodori-TTS のテスト
     @{ Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m pytest tests/test_irodori_server.py' },
+    # irodori-TTS の本体の別の処理（サイドカーではない。止めると音声の生成の途中で落ちる）
+    @{ Name = "python.exe"; CommandLine = '"C:\work\irodori\.venv\Scripts\python.exe" C:\work\irodori\infer.py --text hello' },
     # 検索語にサービスの文字列を含むシェルとエディタ
     @{ Name = "pwsh.exe"; CommandLine = 'pwsh -NoProfile -Command Select-String -Path README.md -Pattern coral_chronicle.main:app' },
     @{ Name = "pwsh.exe"; CommandLine = 'pwsh -NoProfile -Command Get-ChildItem C:\work\repos\aibyss-nautilus-v2 src/server.ts' },
