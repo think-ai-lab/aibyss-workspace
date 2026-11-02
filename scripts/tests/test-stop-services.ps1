@@ -1031,6 +1031,7 @@ Invoke-TestCase "stop-services-wires-the-window-step-to-the-real-stop-and-exclud
     Assert-Match $close[0].Extent.Text '-TitlePattern \$cfg\.WindowTitlePattern\b'
     Assert-Match $close[0].Extent.Text '-StopProcess \$stopProcess\b'
     Assert-Match $close[0].Extent.Text '-ExcludeIds \$selfAndParents\b'
+    Assert-Match $close[0].Extent.Text '-Processes @\(Get-Process\b' "空の一覧を渡すと、窓を 1 つも閉じない"
     $sweep = @(& $find "Stop-LeftoverServiceProcess")
     Assert-Equal 1 $sweep.Count
     Assert-Match $sweep[0].Extent.Text '-ExcludeIds \$selfAndParents\b'
@@ -1038,6 +1039,8 @@ Invoke-TestCase "stop-services-wires-the-window-step-to-the-real-stop-and-exclud
     $self = @(& $find "Get-SelfAndAncestorProcessId")
     Assert-Equal 1 $self.Count
     Assert-Match $self[0].Extent.Text '-ProcessId \$PID\b' "外す窓をたどる起点は stop を流している自分"
+    # 空の一覧を渡すと親をたどれず自分しか外れないので、bat や -File で流したときに流している窓の pwsh を閉じる。
+    Assert-Match $self[0].Extent.Text '& \$listProcesses\b' "親をたどる一覧を渡す"
     # サービスが止まってから窓を閉じる。逆だと、子のサービスが生きたままシェルだけが消える。
     Assert-True ($sweep[0].Extent.StartOffset -lt $close[0].Extent.StartOffset) "サービスを探して止めてから窓を閉じる"
 }
