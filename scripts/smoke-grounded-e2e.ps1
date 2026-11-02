@@ -226,6 +226,11 @@ Write-Ok "index ファイルが存在します: $IndexDir"
 
 # C2 疎通確認
 $c2Health = Get-ServiceHealth -BaseUrl $C2Url
+$c2DisabledReason = Get-SmokeC2DisabledReason -Health $c2Health
+if ($c2DisabledReason) {
+    Write-Fail $c2DisabledReason
+    exit 1
+}
 if ($c2Health.State -ne "ok") {
     Write-Fail "C2 の /health が 200 ではありません (${C2Url}: $(Format-HealthDetail -Health $c2Health))。先に起動してください:"
     Write-Host "  .\scripts\aibyss.ps1 start"

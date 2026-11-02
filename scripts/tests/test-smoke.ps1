@@ -580,6 +580,44 @@ Invoke-TestCase "real-c2-without-health-fails-before-emitting" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
 }
 
+Invoke-TestCase "c2-disabled-reason-is-given-only-for-disabled" {
+    $disabled = Get-SmokeC2DisabledReason -Health ([pscustomobject]@{ State = "disabled"; StatusCode = 200; Body = $null })
+    Assert-Match $disabled 'C2 の /health が disabled です。REDIS_URL が空で、イベントを受け取っていません'
+    foreach ($state in @("ok", "degraded", "unexpected", "unreachable")) {
+        Assert-Equal $null (Get-SmokeC2DisabledReason -Health ([pscustomobject]@{ State = $state; StatusCode = $null; Body = $null })) $state
+    }
+}
+
+Invoke-TestCase "real-c2-disabled-says-why-and-does-not-suggest-a-start" {
+    # disabled は HTTP 200 なので「200 ではありません」は矛盾する。動いているので、起動の案内に従っても直らない。
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents) -C2HealthBody '{"status":"disabled","stream":"aibyss:events-dev"}'
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2 の /health が disabled です。REDIS_URL が空で、イベントを受け取っていません'
+    Assert-NotMatch $run.Text '200 ではありません'
+    Assert-NotMatch $run.Text 'aibyss\.ps1 start'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario).Count "発話を流さない"
+}
+
+Invoke-TestCase "real-c2-stopped-still-suggests-a-start" {
+    # 起動の案内は、起動すれば直るときのためのもの。
+    $fixture = New-SmokeFixture -Events (Get-GoodEvents)
+    $fixture.C2Url = "http://127.0.0.1:$(New-ReservedTcpPort)"
+    $run = Invoke-RealSmoke -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'C2 の /health が 200 ではありません'
+    Assert-Match $run.Text 'aibyss\.ps1 start'
+}
+
+Invoke-TestCase "smokes-stop-on-a-disabled-c2-before-the-start-hint" {
+    # grounded は止めているので流せない。戻したときに抜けていないことを読んで確かめる。
+    foreach ($path in @($script:RealSmoke, $script:GroundedSmoke)) {
+        Assert-Equal 1 @(Get-ScriptCommandName -Path $path | Where-Object { $_ -eq "Get-SmokeC2DisabledReason" }).Count (Split-Path -Leaf $path)
+        $text = [System.IO.File]::ReadAllText($path)
+        Assert-True ($text.IndexOf("Get-SmokeC2DisabledReason") -lt $text.IndexOf("C2 の /health が 200 ではありません")) "$(Split-Path -Leaf $path): 起動の案内より先に確かめる"
+    }
+}
+
 Invoke-TestCase "real-v2-degraded-fails-before-emitting" {
     $fixture = New-SmokeFixture -Events (Get-GoodEvents) -V2HealthStatus 503 -V2HealthBody '{"status":"degraded","stream":"aibyss:events-dev","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}'
     $run = Invoke-RealSmoke -Fixture $fixture

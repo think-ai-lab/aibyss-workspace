@@ -378,6 +378,29 @@ function Get-SmokeStreamProblem {
     return $null
 }
 
+function Get-SmokeC2DisabledReason {
+    <#
+    .SYNOPSIS
+        C2 の /health が disabled なら、スモークを止める理由を返す。
+
+    .DESCRIPTION
+        WHY: disabled は HTTP 200 なので「200 ではありません」と言うと矛盾する。C2 は動いているので、起動の案内に
+        従っても直らない。原因の REDIS_URL の空をそのまま言う。V2 と違い、C2 は判定の要なので止めること自体は変えない。
+
+    .PARAMETER Health
+        Get-ServiceHealth の結果。
+
+    .OUTPUTS
+        理由の文字列。disabled でなければ $null
+    #>
+    param([Parameter(Mandatory)]$Health)
+
+    if ($Health.State -eq "disabled") {
+        return "C2 の /health が disabled です。REDIS_URL が空で、イベントを受け取っていません"
+    }
+    return $null
+}
+
 function Resolve-SmokeV2State {
     <#
     .SYNOPSIS
