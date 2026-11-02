@@ -131,11 +131,14 @@ function Get-HealthyDockerRule {
     param($Fixture, [hashtable[]]$Override = @())
 
     $psText = "aibyss-workspace-redis-1`t127.0.0.1:$($Fixture.Ports.Redis)->6379/tcp`naibyss-voicevox`t127.0.0.1:$($Fixture.Ports.Voicevox)->50021/tcp`n"
+    # WHY: --format の全文で比べる。偽物は書式を見ずに決まった出力を返すので、前方一致だと、区切りのタブやイメージの項目を
+    #      壊しても緑のまま。実物では列を読めず、0.0.0.0 の公開の見落としやイメージの読み違いになる。
+    #      --filter の値は cmd が ^ を消すので、\S+ で受ける。
     return @($Override) + @(
         @{ match = "^info"; stdout = "29.0.0" },
         @{ match = "^compose up"; exit = 0 },
-        @{ match = "^ps -a"; stdout = "$script:PinnedImage`n" },
-        @{ match = "^ps --format"; stdout = $psText }
+        @{ match = '^ps -a --filter \S+ --format \{\{\.Image\}\}$'; stdout = "$script:PinnedImage`n" },
+        @{ match = '^ps --format \{\{\.Names\}\}\\t\{\{\.Ports\}\}$'; stdout = $psText }
     )
 }
 

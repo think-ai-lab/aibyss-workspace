@@ -147,7 +147,8 @@ Invoke-TestCase "other-containers-and-ports-are-ignored" {
 }
 
 Invoke-TestCase "publish-exposure-reads-docker-ps" {
-    [void](Use-FakeDocker -Rules @(@{ match = "^ps --format"; stdout = "redis`t0.0.0.0:6379->6379/tcp`n" }))
+    # --format の全文で比べる。区切りのタブを壊すと、実物では列を分けられず 0.0.0.0 の公開を見落とす。
+    [void](Use-FakeDocker -Rules @(@{ match = '^ps --format \{\{\.Names\}\}\\t\{\{\.Ports\}\}$'; stdout = "redis`t0.0.0.0:6379->6379/tcp`n" }))
     $result = Get-DockerPublishExposure -Ports @(6379)
     Assert-True $result.Ok
     Assert-Equal 1 @($result.Exposed).Count
@@ -186,10 +187,13 @@ Invoke-TestCase "docker-missing-is-reported" {
 }
 
 Invoke-TestCase "container-image-is-read-or-null" {
-    [void](Use-FakeDocker -Rules @(@{ match = "^ps -a"; stdout = "voicevox/voicevox_engine:cpu-0.26.0`n" }))
+    # --format の全文で比べる。{{.Image}} を別の項目へ変えると、実物では毎回「固定版と違います」の嘘の赤になる。
+    # --filter の値は cmd が ^ を消すので、\S+ で受ける。
+    $imageFormat = '^ps -a --filter \S+ --format \{\{\.Image\}\}$'
+    [void](Use-FakeDocker -Rules @(@{ match = $imageFormat; stdout = "voicevox/voicevox_engine:cpu-0.26.0`n" }))
     Assert-Equal "voicevox/voicevox_engine:cpu-0.26.0" (Get-DockerContainerImage -Name "aibyss-voicevox")
 
-    [void](Use-FakeDocker -Rules @(@{ match = "^ps -a"; stdout = "" }))
+    [void](Use-FakeDocker -Rules @(@{ match = $imageFormat; stdout = "" }))
     Assert-Equal $null (Get-DockerContainerImage -Name "aibyss-voicevox")
 }
 

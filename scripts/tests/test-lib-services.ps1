@@ -491,10 +491,14 @@ Invoke-TestCase "window-survives-quotes-and-repeated-spaces" {
 # ─── Invoke-VoicevoxStep ──────────────────────────────────────
 
 $pinnedImage = "voicevox/voicevox_engine:cpu-0.26.0"
+# WHY: 偽物は書式を見ずに決まった出力を返す。--format の全文で比べないと、書式を壊しても緑のまま。
+#      --filter の値は cmd が ^ を消すので、\S+ で受ける。
+$dockerImageFormat = '^ps -a --filter \S+ --format \{\{\.Image\}\}$'
+$dockerPortsFormat = '^ps --format \{\{\.Names\}\}\\t\{\{\.Ports\}\}$'
 
 Invoke-TestCase "voicevox-pinned-version-running-is-ok" {
     $server = Start-FakeHttpServer -Routes @{ "/version" = @{ Status = 200; Body = '"0.26.0"' } }
-    $scenario = Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "$pinnedImage`n" })
+    $scenario = Use-FakeTools -Docker @(@{ match = $dockerImageFormat; stdout = "$pinnedImage`n" })
     $failures = New-FailureList
     Assert-Equal "running" (Invoke-VoicevoxStep -Config (New-TestConfig -VoicevoxPort $server.Port) -Failures $failures)
     Assert-Equal 0 $failures.Count
@@ -511,7 +515,7 @@ Invoke-TestCase "voicevox-other-version-on-the-port-is-a-failure" {
 }
 
 Invoke-TestCase "voicevox-old-image-container-is-refused-before-start" {
-    $scenario = Use-FakeTools -Docker @(@{ match = "^ps -a"; stdout = "voicevox/voicevox_engine:latest`n" })
+    $scenario = Use-FakeTools -Docker @(@{ match = $dockerImageFormat; stdout = "voicevox/voicevox_engine:latest`n" })
     $failures = New-FailureList
     Assert-Equal "failed" (Invoke-VoicevoxStep -Config (New-TestConfig) -Failures $failures)
     Assert-Match $failures[0].Reason 'latest'
@@ -590,7 +594,7 @@ Invoke-TestCase "exposure-loopback-only-passes" {
     $config = New-TestConfig
     $port = $config.Ports.Redis
     [void](Start-FakeTcpListener -Port $port -Address "127.0.0.1")
-    [void](Use-FakeTools -Docker @(@{ match = "^ps --format"; stdout = "redis`t127.0.0.1:$port->6379/tcp`n" }))
+    [void](Use-FakeTools -Docker @(@{ match = $dockerPortsFormat; stdout = "redis`t127.0.0.1:$port->6379/tcp`n" }))
     $failures = New-FailureList
     Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "Redis" } -RunningPorts @($port) -DockerPorts @($port)
     Assert-Equal 0 $failures.Count
@@ -628,7 +632,7 @@ Invoke-TestCase "exposure-stopped-other-mode-port-is-not-required" {
 Invoke-TestCase "exposure-docker-publish-on-all-interfaces-fails" {
     $config = New-TestConfig
     $port = $config.Ports.Voicevox
-    [void](Use-FakeTools -Docker @(@{ match = "^ps --format"; stdout = "aibyss-voicevox`t0.0.0.0:$port->50021/tcp`n" }))
+    [void](Use-FakeTools -Docker @(@{ match = $dockerPortsFormat; stdout = "aibyss-voicevox`t0.0.0.0:$port->50021/tcp`n" }))
     $failures = New-FailureList
     Invoke-ExposureCheck -Config $config -Failures $failures -GuardedPorts @{ $port = "VOICEVOX" } -DockerPorts @($port)
     Assert-Equal 1 $failures.Count
