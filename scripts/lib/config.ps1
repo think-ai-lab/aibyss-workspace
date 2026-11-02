@@ -136,7 +136,7 @@ function Get-SuiteConfig {
             continue
         }
         $text = Get-ServiceEnvValue -ServiceDir $setting.Dir -Mode $setting.Mode -Name $setting.Name
-        # 空は未指定と同じ（C2 の run スクリプトも空なら既定のポートで起動する）。
+        # 空は未指定と同じ（C2 と V2 の run スクリプトも空なら既定のポートで起動する）。
         if (-not $text -or -not $text.Trim()) {
             continue
         }
