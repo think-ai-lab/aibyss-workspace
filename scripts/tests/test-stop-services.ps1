@@ -829,6 +829,20 @@ Invoke-TestCase "parents-that-follow-their-child-are-not-stopped" {
     Assert-Equal 0 $failures.Count
 }
 
+Invoke-TestCase "parents-get-time-to-follow-by-default" {
+    # stop-services は待ち時間を渡さないので、既定に待ち時間がないと、後を追って終わるはずの uv の親を毎回
+    # 「設定の外で動いていた」と言って止める。
+    $failures = New-FailureList
+    $fakeRows = @(New-FakeServiceProcess -Id 7)
+    $listCalls = [ref]0
+    $stopCalled = [ref]$false
+    $outcome = Stop-LeftoverServiceProcess @script:LeftoverArguments -Failures $failures `
+        -ListProcesses { $listCalls.Value++; if ($listCalls.Value -ge 3) { @() } else { $fakeRows } } `
+        -StopProcess { $stopCalled.Value = $true }
+    Assert-Equal "none" $outcome
+    Assert-False $stopCalled.Value
+}
+
 Invoke-TestCase "a-leftover-that-stays-is-stopped-and-confirmed" {
     $failures = New-FailureList
     $fakeRows = @((New-FakeServiceProcess -Id 7), (New-FakeServiceProcess -Id 8))
