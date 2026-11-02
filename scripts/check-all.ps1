@@ -23,7 +23,7 @@
       PYTHON_DOTENV_DISABLED=1, DOTENV_CONFIG_PATH は存在しないファイル,
       REDIS_URL は閉じたポート, REDIS_STREAM_KEY は外す,
       LangSmith は止める, 継承した LLM の接続先は外す,
-      PYTEST_ADDOPTS, PYTEST_PLUGINS, NODE_OPTIONS と、C2_ と V2_ で始まる名前は外す
+      PYTEST_ADDOPTS, PYTEST_PLUGINS, NODE_OPTIONS と、C2_, V2_, L2_ で始まる名前は外す
 
 .PARAMETER Only
     流すリポを絞る（l2, c2, v2, ws をカンマ区切りで）。既定は全部。
@@ -120,9 +120,10 @@ $ChildEnvironment = @{
     PYTEST_PLUGINS         = $null
     NODE_OPTIONS           = $null
 }
-# WHY: run スクリプトは .env をプロセスの環境へ読み込むので、同じシェルで流すと C2 と V2 の設定が残り、正常なテストが
-#      赤くなる（C2_EMBEDDING_MODEL など）。名前は機能の追加で増えるので、列挙せず親の環境を走査して外す。
-foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(C2|V2)_' } | ForEach-Object { $_.Name })) {
+# WHY: run スクリプトは .env をプロセスの環境へ読み込むので、同じシェルで流すと C2, V2, L2 の設定が残り、正常なテストが
+#      赤くなる（C2_EMBEDDING_MODEL, L2_C2_URL など）。名前は機能の追加で増えるので、列挙せず親の環境を走査して外す。
+#      L2 のテストは自分の conftest でも L2_ を外すので、ここで外しても必要なものは失わない。
+foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(C2|V2|L2)_' } | ForEach-Object { $_.Name })) {
     $ChildEnvironment[$name] = $null
 }
 

@@ -302,7 +302,7 @@ function New-CheckFixture {
 
     $captureEnv = @(
         "PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
-        "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "AIBYSS_NOT_C2_NAME"
+        "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "L2_C2_URL", "L2_ENABLE_RAG", "AIBYSS_NOT_C2_NAME"
     )
     $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv $captureEnv -Rules @{
         uv   = @(
@@ -425,6 +425,7 @@ Invoke-TestCase "children-get-the-isolated-environment" {
         PYTEST_ADDOPTS = "-k only_this_one"; PYTEST_PLUGINS = "no_such_plugin"; NODE_OPTIONS = "--max-old-space-size=1"
         # run スクリプトを流したシェルに残ると、サービスの設定がテストの結果を変える。
         C2_EMBEDDING_MODEL = "voyage-3.5"; C2_DB_PATH = "data/c2.db"; V2_HUD_PORT = "13200"; V2_HUD_HOST = "192.0.2.1"
+        L2_C2_URL = "http://192.0.2.1:9"; L2_ENABLE_RAG = "true"
         AIBYSS_NOT_C2_NAME = "kept"
     }
     [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
@@ -441,7 +442,7 @@ Invoke-TestCase "children-get-the-isolated-environment" {
         Assert-Equal $null $call.env.REDIS_STREAM_KEY
         Assert-Equal $null $call.env.ANTHROPIC_BASE_URL
         Assert-Equal "false" $call.env.LANGSMITH_TRACING
-        foreach ($name in @("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST")) {
+        foreach ($name in @("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "L2_C2_URL", "L2_ENABLE_RAG")) {
             Assert-Equal $null $call.env.$name "$name を子へ渡さない: $($call.tool) $($call.joined)"
         }
         Assert-Equal "kept" $call.env.AIBYSS_NOT_C2_NAME "接頭辞が違う名前は外さない"

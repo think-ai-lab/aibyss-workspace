@@ -286,7 +286,7 @@ V2 の接続先は、`-V2Url` を省略すると `V2_HUD_HOST` と `V2_HUD_PORT`
 | V2 | `node -v`（`engines` を満たさなければ失敗）, `pnpm typecheck`, `pnpm test` |
 | WS | `scripts/tests/run-all.ps1` |
 
-無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`DOTENV_CONFIG_PATH` は存在しないファイル、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。流したシェルに残っている `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `NODE_OPTIONS` と、`C2_`, `V2_` で始まる変数も子へ渡さないので、結果はシェルの状態で変わりません。実行中は Ctrl+C で止められ、そのとき流していたコマンドも止めます。
+無料で、外部のサービスに触りません。環境の変更（`PYTHON_DOTENV_DISABLED=1`、`DOTENV_CONFIG_PATH` は存在しないファイル、`REDIS_URL` は閉じたポート、`REDIS_STREAM_KEY` は外す、など）は子プロセスにだけ渡すので、流したシェルは変わりません。流したシェルに残っている `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `NODE_OPTIONS` と、`C2_`, `V2_`, `L2_` で始まる変数も子へ渡さないので、結果はシェルの状態で変わりません。実行中は Ctrl+C で止められ、そのとき流していたコマンドも止めます。
 
 判定は junit と json の結果ファイルで行い、失敗の集合を [`scripts/known-failures.json`](scripts/known-failures.json) と比べます。
 
