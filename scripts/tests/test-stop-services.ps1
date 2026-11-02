@@ -352,16 +352,19 @@ function Invoke-StopServices {
     .PARAMETER Arguments
         追加の引数。
 
+    .PARAMETER ScriptPath
+        流す写し。既定は New-StopScriptCopy の写し。
+
     .OUTPUTS
         PSCustomObject（ExitCode, Text, Scenario）
     #>
-    param($Fixture, [hashtable[]]$DockerRules = (Get-StoppedDockerRule), [string[]]$Arguments = @())
+    param($Fixture, [hashtable[]]$DockerRules = (Get-StoppedDockerRule), [string[]]$Arguments = @(), [string]$ScriptPath = $script:StopCopy.Script)
 
     Assert-True (Test-Path -LiteralPath (Join-Path $script:FakeToolsDir "docker.cmd")) "偽の docker がないまま流さない"
     Assert-OverridesReachOnlyDisposables -OverridesPath $Fixture.OverridesPath
     $scenario = New-FakeToolScenario -Directory $Fixture.Dir -Rules @{ docker = $DockerRules }
     $environment = Get-FakeToolEnvironment -Scenario $scenario -Extra @{ PATH = Get-PathWithoutRealDocker }
-    $result = Invoke-ChildScript -ScriptPath $script:StopCopy.Script -Environment $environment -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
+    $result = Invoke-ChildScript -ScriptPath $ScriptPath -Environment $environment -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
     $text = "$($result.StdOut)`n$($result.StdErr)"
     Assert-NotMatch $text 'を閉じる' "テストのパターンに一致する窓はない"
     return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = $text; Scenario = $scenario }
@@ -1321,6 +1324,22 @@ Invoke-TestCase "a-running-l2-is-pointed-out-and-left-alone" {
     Assert-Match $run.Text '停止完了'
     Assert-False $l2.Process.HasExited "L2 は動いたまま"
     $l2.Process.Kill()
+}
+
+Invoke-TestCase "an-unreadable-process-list-is-listed-and-the-stop-carries-on" {
+    # WMI が読めなくても、最初で落ちずに Redis の手順まで進み、確かめられなかったことを赤い一覧で知らせる。
+    # 写しの中で同じ名前の関数を定義して Get-CimInstance を隠す（PowerShell はコマンドレットより関数を先に探す）。
+    $text = [System.IO.File]::ReadAllText($script:StopCopy.Script)
+    $anchor = "Set-StrictMode -Version Latest"
+    Assert-True $text.Contains($anchor) "写しの書き換えの対象が見つかりません"
+    $hidden = Join-Path $script:StopCopyDir "stop-services-without-process-list.ps1"
+    [System.IO.File]::WriteAllText($hidden, $text.Replace($anchor, "$anchor`nfunction Get-CimInstance { throw 'WMI が読めません' }"), [System.Text.UTF8Encoding]::new($false))
+    $fixture = New-StopFixture
+    $run = Invoke-StopServices -Fixture $fixture -ScriptPath $hidden
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] 設定の外のサービス: プロセスの一覧を読めないので、.*WMI が読めません'
+    Assert-Match $run.Text '稼働継続' "Redis の手順まで進む"
+    Assert-NotMatch $run.Text '停止完了'
 }
 
 Invoke-TestCase "unreadable-port-is-listed-without-probing" {
