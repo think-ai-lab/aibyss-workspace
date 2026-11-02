@@ -600,6 +600,16 @@ Invoke-TestCase "unreadable-port-of-the-mode-still-stops-c2-in-prod" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "docker へ進まない"
 }
 
+Invoke-TestCase "unreadable-port-of-the-mode-still-stops-v2-in-prod" {
+    # 使わないモードの扱いへ入れると、ポートのないまま V2 の手順まで進み、窓を開いて上限まで待ってから分かりにくい赤になる。
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env") -Value "V2_HUD_PORT=oops" -Encoding UTF8
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: V2_HUD_PORT の値 ''oops'' をポート番号として読めません \(prod の設定'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "docker へ進まない"
+}
+
 Invoke-TestCase "voicevox-version-mismatch-is-listed" {
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture -SkipVoicevox
