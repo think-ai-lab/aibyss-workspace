@@ -205,6 +205,10 @@ function Get-HealthStreamProblem {
         足す前の古いプロセスで、どのストリームを読んでいるかが分からないので問題として扱う。
         503 などの stream のない応答は、それぞれの状態の説明に任せる。
 
+        キーがあって空なのは古いプロセスではなく、設定の誤り。
+        WHY: REDIS_STREAM_KEY= と書くと、C2 も V2 も既定へ戻らず空の名前のストリームを読み、/health は ok を返す。
+        古いプロセスと言うと、案内どおり起動し直しても同じ文面が出続け、本当の原因へたどり着けない。
+
     .PARAMETER Health
         Get-ServiceHealth の結果。
 
@@ -224,6 +228,9 @@ function Get-HealthStreamProblem {
     )
 
     $stream = Get-JsonProperty -Object $Health.Body -Name "stream"
+    if ($null -ne $stream -and [string]::IsNullOrWhiteSpace("$stream")) {
+        return "port $Port の REDIS_STREAM_KEY が空です。.env と .env.dev の行を確かめてください"
+    }
     if ($stream) {
         # Redis のキーは大文字と小文字を区別するので、比較もそれに合わせる。
         if ("$stream" -cne $ExpectedStream) {
@@ -270,9 +277,9 @@ function Format-HealthStatusLine {
 
     $stream = Get-JsonProperty -Object $Health.Body -Name "stream"
 
-    # V2 はどちらのモードでも動けるので、問題にするのは stream がないとき（古いプロセス）だけ。
-    # stream がなければ、比べる先のどちらを渡しても説明は同じになる。
-    $compareWith = if ($ExpectedStream) { $ExpectedStream } elseif ($ModeStreams.Count -gt 0 -and -not $stream) { $ModeStreams["dev"] }
+    # V2 はどちらのモードでも動けるので、問題にするのは stream がないとき（古いプロセス）と空のとき（設定の誤り）だけ。
+    # どちらの場合も、比べる先のどちらを渡しても説明は同じになる。
+    $compareWith = if ($ExpectedStream) { $ExpectedStream } elseif ($ModeStreams.Count -gt 0 -and [string]::IsNullOrWhiteSpace("$stream")) { $ModeStreams["dev"] }
     if ($compareWith) {
         $problem = Get-HealthStreamProblem -Health $Health -ExpectedStream $compareWith -Port $Port
         if ($problem) {

@@ -97,6 +97,16 @@ Invoke-TestCase "stream-problem-ok-without-a-stream-is-an-old-process" {
     Assert-Match (Get-HealthStreamProblem -Health $health -ExpectedStream "aibyss:events" -Port 3200) '古いプロセス'
 }
 
+Invoke-TestCase "stream-problem-empty-stream-is-a-setting-problem" {
+    # REDIS_STREAM_KEY= と書くと、C2 も V2 も既定へ戻らず空の名前のストリームを読み、/health は ok を返す。
+    # 古いプロセスと言うと、案内どおり起動し直しても同じ文面が出続ける。
+    foreach ($body in @('{"status":"ok","stream":""}', '{"status":"ok","stream":"   "}')) {
+        $problem = Get-HealthStreamProblem -Health (Get-HealthFromFake 200 $body) -ExpectedStream "aibyss:events" -Port 3200
+        Assert-Match $problem 'port 3200 の REDIS_STREAM_KEY が空です。\.env と \.env\.dev の行を確かめてください' $body
+        Assert-NotMatch $problem '古いプロセス' $body
+    }
+}
+
 Invoke-TestCase "stream-problem-leaves-other-states-to-their-own-message" {
     foreach ($case in @(@(503, '{"status":"degraded","reason":"consumer_stale"}'), @(200, '{"status":"disabled"}'), @(200, '<html>'))) {
         $health = Get-HealthFromFake $case[0] $case[1]
@@ -131,6 +141,19 @@ Invoke-TestCase "status-line-ok-without-a-stream-is-red" {
     $v2 = Format-HealthStatusLine -Health $health -Port 3200 -ModeStreams @{ dev = "aibyss:events-dev"; prod = "aibyss:events" }
     Assert-Equal "Red" $v2.Color
     Assert-Match $v2.Text '古いプロセス'
+}
+
+Invoke-TestCase "status-line-empty-stream-says-the-setting-is-empty" {
+    foreach ($body in @('{"status":"ok","stream":""}', '{"status":"ok","stream":"   "}')) {
+        $health = Get-HealthFromFake 200 $body
+        $c2 = Format-HealthStatusLine -Health $health -Port 8101 -ExpectedStream "aibyss:events-dev"
+        $v2 = Format-HealthStatusLine -Health $health -Port 3200 -ModeStreams @{ dev = "aibyss:events-dev"; prod = "aibyss:events" }
+        foreach ($line in @($c2, $v2)) {
+            Assert-Equal "Red" $line.Color $body
+            Assert-Match $line.Text 'REDIS_STREAM_KEY が空です' $body
+            Assert-NotMatch $line.Text '古いプロセス' $body
+        }
+    }
 }
 
 Invoke-TestCase "status-line-v2-says-which-setting-it-matches" {
