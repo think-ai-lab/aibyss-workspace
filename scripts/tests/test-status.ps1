@@ -246,6 +246,20 @@ Invoke-TestCase "status-v2-says-which-setting-it-matches" {
     Assert-Match $run.Text 'V2 HUD\s+port \d+\s*: 正常 stream=aibyss:events \(prod の設定と一致\)'
 }
 
+Invoke-TestCase "status-compares-each-service-with-its-own-env-file" {
+    # 実効の値はサービスごとに違うことがある。別のサービスの設定と比べると、嘘の赤か嘘の緑になる。
+    foreach ($case in @(@{ Mode = "prod"; Stream = "x:v2-prod" }, @{ Mode = "dev"; Stream = "x:v2-dev" })) {
+        $ports = New-StatusPorts
+        [void](Start-FakeHttpServer -Port $ports.C2Prod -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","last_read_age_sec":1.0}' } })
+        [void](Start-FakeHttpServer -Port $ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","last_read_age_sec":1.0}' } })
+        [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = "{`"status`":`"ok`",`"stream`":`"$($case.Stream)`",`"ws_clients`":{`"total`":0,`"loopback`":0,`"lan`":0}}" } })
+        $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -V2EnvLines @("REDIS_STREAM_KEY=x:v2-prod") -V2EnvDevLines @("REDIS_STREAM_KEY=x:v2-dev")
+        Assert-Match $run.Text 'C2 \(prod\)\s+port \d+\s*: 正常' $case.Mode
+        Assert-Match $run.Text 'C2 \(dev\)\s+port \d+\s*: 正常' $case.Mode
+        Assert-Match $run.Text "V2 HUD\s+port \d+\s*: 正常 stream=$($case.Stream) \($($case.Mode) の設定と一致\)"
+    }
+}
+
 Invoke-TestCase "status-v2-matching-neither-setting-is-pointed-out" {
     $ports = New-StatusPorts
     [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:other","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })

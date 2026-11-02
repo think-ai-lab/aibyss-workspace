@@ -1084,6 +1084,25 @@ Invoke-TestCase "c2-stream-setting-is-checked-too" {
     Assert-Equal 0 $prodRun.Windows.Count "窓を開かない"
 }
 
+Invoke-TestCase "each-service-is-compared-with-its-own-env-file" {
+    # 実効の値はサービスごとに違うことがある。別のサービスの設定と比べると、嘘の赤か嘘の緑になる。
+    foreach ($case in @(
+        @{ Mode = "dev"; File = ".env.dev"; C2 = "x:c2-dev"; V2 = "x:v2-dev" },
+        @{ Mode = "prod"; File = ".env"; C2 = "x:c2-prod"; V2 = "x:v2-prod" }
+    )) {
+        $fixture = New-StartFixture
+        Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-coral-chronicle" -Name $case.File -Lines @("REDIS_STREAM_KEY=$($case.C2)")
+        Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-nautilus-v2" -Name $case.File -Lines @("REDIS_STREAM_KEY=$($case.V2)")
+        $c2Port = if ($case.Mode -eq "dev") { $fixture.Ports.C2Dev } else { $fixture.Ports.C2Prod }
+        Start-HealthyServices -Fixture $fixture -C2Port $c2Port -Stream $case.C2 -SkipV2
+        Start-FakeV2OnStream -Fixture $fixture -Stream $case.V2
+        $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", $case.Mode, "-DryRun")
+        Assert-Equal 0 $run.ExitCode "$($case.Mode) $($run.Text)"
+        Assert-Match $run.Text "スキップ \(port $c2Port\)" $case.Mode
+        Assert-Match $run.Text "スキップ \(port $($fixture.Ports.V2)\)" $case.Mode
+    }
+}
+
 Invoke-TestCase "v2-host-and-stream-problems-are-both-listed" {
     # 直して流し直すたびに次の失敗に出会わないよう、まとめて出す。
     $fixture = New-StartFixture -V2EnvDevLines @("V2_HUD_HOST=::1", "REDIS_STREAM_KEY=")
