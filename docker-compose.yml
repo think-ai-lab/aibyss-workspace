@@ -3,7 +3,7 @@
 #
 # 起動:  docker compose up -d
 # 停止:  docker compose down          （データは redis_data volume に保持）
-# 消去:  docker compose down -v       （volume ごと削除 ―― 開発データが消える点に注意）
+# 消去:  docker compose down -v       （volume ごと削除 ―― redis_data の全データ（本番のストリームと group を含む）が消える）
 
 services:
   redis:

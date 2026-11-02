@@ -401,7 +401,7 @@ docker compose exec redis redis-cli XRANGE aibyss:events - +
 # コンテナ停止（データは redis_data volume に保持される）
 docker compose down
 
-# データごと削除する場合（開発データが消える点に注意）
+# データごと削除する場合（redis_data の全データ（本番のストリームと group を含む）が消える点に注意）
 docker compose down -v
 ```
 
