@@ -612,9 +612,11 @@ Invoke-TestCase "only-the-suite-owner-of-a-shared-port-is-stopped" {
     $failures = New-FailureList
     $stoppedIds = [System.Collections.Generic.List[int]]::new()
     $started = Get-Date
-    $outcome = Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 30 `
-        -FindOwner { @(4242, 4243) } -IsSuiteOwner { param($ProcessId) $ProcessId -eq 4242 } -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) }
-    Assert-Equal "failed" $outcome
+    $output = @(Stop-ListeningService -Label "C2" -Port $port -Failures $failures -ConnectTimeoutMs 200 -CloseTimeoutSec 30 `
+        -FindOwner { @(4242, 4243) } -IsSuiteOwner { param($ProcessId) $ProcessId -eq 4242 } -StopProcess { param($ProcessId) $stoppedIds.Add($ProcessId) } 6>&1)
+    Assert-Equal "failed" "$($output[-1])"
+    # 止めたものは緑で名前を出す。出さないと、赤い一覧だけを読んで何も止まっていないと思ってしまう。
+    Assert-Match ($output -join "`n") "C2 \(port $port, .*PID=4242\): 停止"
     Assert-Equal "4242" ($stoppedIds -join ",")
     Assert-Equal 1 $failures.Count
     Assert-Match $failures[0].Reason "PID=4243 が使っています"
@@ -1131,6 +1133,7 @@ Invoke-TestCase "a-program-that-is-not-a-suite-service-keeps-running" {
         $run = Invoke-StopServices -Fixture $fixture
         Assert-Equal 1 $run.ExitCode "$($case.Key) $($run.Text)"
         Assert-Match $run.Text "\[FAIL\] $($case.Label): port $($other.Port) は pwsh PID=$($other.Process.Id) が使っています。Suite のサービスではないので止めません"
+        Assert-NotMatch $run.Text "$($case.Label) \(port $($other.Port), .*: 停止" "何も止めていないのに緑の行を出さない"
         Assert-NotMatch $run.Text '停止完了'
         Assert-False $other.Process.HasExited "別のプログラムは動いたまま: $($case.Key)"
         Assert-True (Test-TcpPort -Port $other.Port -TimeoutMs 300)
