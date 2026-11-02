@@ -328,7 +328,48 @@ Invoke-TestCase "status-finds-v2-at-the-port-of-prod" {
     Assert-Match $run.Text "V2 HUD\s+port $prodPort\s*: 正常"
 }
 
-Invoke-TestCase "status-shows-the-first-v2-that-connects" {
+Invoke-TestCase "status-shows-every-v2-that-connects" {
+    # dev と prod を別のポートで同時に動かすと、最初に繋がった 1 つだけでは、もう片方が壊れていても見えない。
+    $ports = New-StatusPorts
+    $prodPort = $ports.V2
+    $devPort = Get-FreeTcpPort
+    $defaults = @{ V2 = Get-FreeTcpPort }
+    $ports.Remove("V2")
+    [void](Start-FakeHttpServer -Port $prodPort -Routes @{ "/health" = @{ Status = 503; Body = '{"status":"degraded","stream":"aibyss:events","redis":{"sub":false,"pub":false},"consumer":"stopped","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $devPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort") -V2EnvDevLines @("V2_HUD_PORT=$devPort")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "V2 HUD\s+port $devPort\s*: 正常 stream=aibyss:events-dev \(dev の設定と一致\)"
+    Assert-Match $run.Text "V2 HUD\s+port $prodPort\s*: 異常 ※ .*consumer=stopped"
+}
+
+Invoke-TestCase "status-shows-one-line-when-the-settings-point-at-the-same-v2" {
+    # dev と prod で URL が同じなら、同じプロセスを 2 回表示しない。
+    $ports = New-StatusPorts
+    [void](Start-FakeHttpServer -Port $ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports
+    Assert-Equal 1 ([regex]::Matches($run.Text, 'V2 HUD\s+port')).Count $run.Text
+    Assert-Equal 1 ([regex]::Matches($run.Text, 'OBS などからの接続')).Count $run.Text
+}
+
+Invoke-TestCase "status-points-out-obs-for-a-lan-candidate-that-is-not-the-first" {
+    # dev（loopback）が先に繋がっても、LAN へ出している prod の接続数と案内を落とさない。
+    $ports = New-StatusPorts
+    $prodPort = $ports.V2
+    $devPort = Get-FreeTcpPort
+    $defaults = @{ V2 = Get-FreeTcpPort }
+    $ports.Remove("V2")
+    [void](Start-FakeHttpServer -Port $prodPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":2,"loopback":2,"lan":0}}' } })
+    [void](Start-FakeHttpServer -Port $devPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":1,"loopback":1,"lan":0}}' } })
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort", "V2_HUD_HOST=0.0.0.0") -V2EnvDevLines @("V2_HUD_PORT=$devPort", "V2_HUD_HOST=127.0.0.1")
+    Assert-Match $run.Text 'OBS などからの接続 : 0 件 \(同じ機械から 2 件\)' "prod の接続数"
+    Assert-Equal 1 ([regex]::Matches($run.Text, 'README の確認手順')).Count "案内は LAN へ出している prod の分だけ: $($run.Text)"
+    # 接続数の行は、その V2 の行のすぐ下に出す。どちらの V2 の数かを読み違えないように。
+    Assert-Match $run.Text "V2 HUD\s+port $devPort\s*:[^\n]*\n\s+OBS などからの接続 : 0 件 \(同じ機械から 1 件\)"
+    Assert-Match $run.Text "V2 HUD\s+port $prodPort\s*:[^\n]*\n\s+OBS などからの接続 : 0 件 \(同じ機械から 2 件\)"
+}
+
+Invoke-TestCase "status-points-out-obs-for-a-lan-candidate-that-is-the-first" {
     $ports = New-StatusPorts
     $prodPort = $ports.V2
     $devPort = Get-FreeTcpPort
@@ -336,9 +377,8 @@ Invoke-TestCase "status-shows-the-first-v2-that-connects" {
     $ports.Remove("V2")
     [void](Start-FakeHttpServer -Port $prodPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
     [void](Start-FakeHttpServer -Port $devPort -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events-dev","ws_clients":{"total":0,"loopback":0,"lan":0}}' } })
-    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort") -V2EnvDevLines @("V2_HUD_PORT=$devPort")
-    Assert-Match $run.Text "V2 HUD\s+port $devPort\s*: 正常"
-    Assert-NotMatch $run.Text "V2 HUD\s+port $prodPort"
+    $run = Invoke-StatusScript -DockerRules $healthyRedisRules -Ports $ports -DefaultPorts $defaults -V2EnvLines @("V2_HUD_PORT=$prodPort", "V2_HUD_HOST=127.0.0.1") -V2EnvDevLines @("V2_HUD_PORT=$devPort", "V2_HUD_HOST=0.0.0.0")
+    Assert-Equal 1 ([regex]::Matches($run.Text, 'README の確認手順')).Count "案内は LAN へ出している dev の分だけ: $($run.Text)"
 }
 
 Invoke-TestCase "status-says-stopped-when-no-candidate-connects" {

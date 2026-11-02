@@ -145,6 +145,33 @@ function Show-PortProblem {
     return $true
 }
 
+function Show-ObsConnection {
+    <#
+    .SYNOPSIS
+        V2 の /health から、OBS などからの接続数を表示する。
+
+    .DESCRIPTION
+        WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。
+        接続元のアドレスは V2 も返さない（認証なしで LAN に出ているため）ので、数だけを出す。
+
+    .PARAMETER Health
+        Get-ServiceHealth の結果。
+
+    .PARAMETER IsLan
+        その V2 を LAN へ出す指定か。LAN へ出しているのに 0 件なら、黄色で確認手順を案内する。
+    #>
+    param([Parameter(Mandatory)]$Health, [bool]$IsLan = $false)
+    $wsClients = Get-WsClientCount -Health $Health
+    if (-not $wsClients) {
+        return
+    }
+    $obsMissing = $IsLan -and $wsClients.Lan -eq 0
+    Write-Host "    OBS などからの接続 : $($wsClients.Lan) 件 (同じ機械から $($wsClients.Loopback) 件)" -ForegroundColor $(if ($obsMissing) { "Yellow" } else { "Gray" })
+    if ($obsMissing) {
+        Write-Host "    OBS を別の PC で動かしているなら、README の確認手順を見てください" -ForegroundColor Yellow
+    }
+}
+
 Write-Host ""
 Write-Host "════════════════════════════════════════════════════════════" -ForegroundColor Cyan
 Write-Host " A.I.byss Suite 状態" -ForegroundColor Cyan
@@ -165,7 +192,8 @@ if (-not (Show-PortProblem -Name "C2 (dev)" -Key "C2Dev")) {
 }
 
 # WHY: 特定の NIC だけで待ち受けているときは 127.0.0.1 では届かない。指定があればそこを見る。
-#      どちらのモードで動いているかは分からないので、両方の設定の接続先を順に試す。
+#      どちらのモードで動いているかは分からないので、両方の設定の接続先を試し、繋がったものを全部表示する。
+#      dev と prod を別のポートで同時に動かすと、最初の 1 つだけでは、もう片方が壊れていても見えない。
 $v2Streams = @{
     dev  = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "dev"
     prod = Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode "prod"
@@ -179,25 +207,15 @@ foreach ($problem in $v2HostProblems) {
 }
 
 $v2Candidates = @(Get-V2EndpointCandidate -Config $cfg)
-$v2Endpoint = $v2Candidates | Where-Object { Test-TcpPort -Address $_.Address -Port $_.Port -TimeoutMs $cfg.ConnectTimeoutMs } | Select-Object -First 1
-$v2Health = $null
-if ($v2Endpoint) {
+$v2Connected = @($v2Candidates | Where-Object { Test-TcpPort -Address $_.Address -Port $_.Port -TimeoutMs $cfg.ConnectTimeoutMs })
+foreach ($v2Endpoint in $v2Connected) {
     $v2Health = Show-HealthService -Name "V2 HUD" -Port $v2Endpoint.Port -Address $v2Endpoint.Address -ModeStreams $v2Streams
-} elseif ($v2Candidates.Count -gt 0) {
-    Write-StatusLine -Name "V2 HUD" -Port $v2Candidates[0].Port -Text "停止" -Color Gray
-}
-
-# WHY: OBS の PC が V2 へ繋がっていないことは、他のどの点検でも見えない。
-#      接続元のアドレスは V2 も返さない（認証なしで LAN に出ているため）ので、数だけを出す。
-if ($v2Health) {
-    $wsClients = Get-WsClientCount -Health $v2Health
-    if ($wsClients) {
-        $obsColor = if ($v2Endpoint.IsLan -and $wsClients.Lan -eq 0) { "Yellow" } else { "Gray" }
-        Write-Host "    OBS などからの接続 : $($wsClients.Lan) 件 (同じ機械から $($wsClients.Loopback) 件)" -ForegroundColor $obsColor
-        if ($v2Endpoint.IsLan -and $wsClients.Lan -eq 0) {
-            Write-Host "    OBS を別の PC で動かしているなら、README の確認手順を見てください" -ForegroundColor Yellow
-        }
+    if ($v2Health) {
+        Show-ObsConnection -Health $v2Health -IsLan $v2Endpoint.IsLan
     }
+}
+if ($v2Connected.Count -eq 0 -and $v2Candidates.Count -gt 0) {
+    Write-StatusLine -Name "V2 HUD" -Port $v2Candidates[0].Port -Text "停止" -Color Gray
 }
 
 Write-Host ""
