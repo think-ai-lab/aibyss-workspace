@@ -1023,6 +1023,9 @@ Invoke-TestCase "stop-services-wires-the-window-step-to-the-real-stop-and-exclud
     Assert-Equal 1 $sweep.Count
     Assert-Match $sweep[0].Extent.Text '-ExcludeIds \$selfAndParents\b'
     Assert-Equal 1 @(& $find "Invoke-RedisStop").Count
+    $self = @(& $find "Get-SelfAndAncestorProcessId")
+    Assert-Equal 1 $self.Count
+    Assert-Match $self[0].Extent.Text '-ProcessId \$PID\b' "外す窓をたどる起点は stop を流している自分"
     # サービスが止まってから窓を閉じる。逆だと、子のサービスが生きたままシェルだけが消える。
     Assert-True ($sweep[0].Extent.StartOffset -lt $close[0].Extent.StartOffset) "サービスを探して止めてから窓を閉じる"
 }
