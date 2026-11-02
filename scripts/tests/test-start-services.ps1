@@ -771,6 +771,8 @@ Invoke-TestCase "all-interfaces-ipv6-host-is-allowed" {
     $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
     Assert-Equal 0 $run.ExitCode $run.Text
     Assert-Match $run.Text '確認から外します'
+    # 動いている V2 を見つけること。閉じて見えると、窓をもう 1 つ開いて bind に失敗する。
+    Assert-Match $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
 }
 
 Invoke-TestCase "no-lan-address-does-not-claim-loopback-only" {
