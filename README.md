@@ -104,6 +104,7 @@ Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いてい�
 | `docker info` が応答する | 即 `exit 1`（一覧に Docker と Redis） |
 | Redis: 毎回 `docker compose up -d --wait --wait-timeout 60 redis` | 即 `exit 1`（C2 や V2 の窓を開かない） |
 | VOICEVOX: `/version` が固定版（ポートが開いていても版を見る） | 一覧に積む |
+| C2 / V2: run スクリプトと、そのモードの環境ファイル（dev は `.env.dev`、prod は `.env`）がある。動いているプロセスを見るより先に確かめる | なければ窓を開かず一覧に積む（`.env.dev` がないと dev の設定は `.env` の値へ読み替わるので、動いている prod をスキップしない） |
 | C2 / V2: `/health` が 200 で、読んでいるストリーム（`stream`）がそのモードの設定と同じ。起動済みでスキップするのもこのときだけ | listen 中で 503 か別のストリームなら窓を開かず一覧に積む |
 | 認証のないポート（6379, 15021, C2 の dev と prod）が `127.0.0.1` へ繋がり、LAN 側のアドレスへは繋がらない | 一覧に積む（Docker の分は `docker ps` の Ports も見る）。LAN 側のアドレスが見つからなければ、黄色で「LAN の確認なし」と出す |
 | V2 のポートも同じ（`V2_HUD_HOST` が未指定か loopback の値のとき。`0.0.0.0` などの LAN へ出す指定なら確認から外す） | 一覧に積む |

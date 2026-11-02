@@ -244,6 +244,18 @@ Invoke-TestCase "step-missing-required-file-does-not-start" {
     Assert-Match $failures[0].Reason '\.env\.dev'
 }
 
+Invoke-TestCase "step-missing-required-file-is-a-failure-even-if-the-port-answers" {
+    # .env.dev がないと、dev のポートとストリームは .env の値へ読み替わる。動いている本番のプロセスをスキップしない。
+    [void](Use-FakeTools)
+    $server = Start-FakeHttpServer -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events"}' } }
+    $failures = New-FailureList
+    $missing = Join-Path (New-TestSandbox) ".env.dev"
+    $step = Invoke-HttpServiceStep -Name "C2" -Port $server.Port -Failures $failures -ConnectTimeoutMs 300 -ExpectedStream "aibyss:events" -RequiredPaths @($missing) -StartAction { throw "開かない" }
+    Assert-Equal "failed" $step.Outcome
+    Assert-Equal 1 $failures.Count
+    Assert-Match $failures[0].Reason '起動に要るファイルがありません: .*\.env\.dev'
+}
+
 Invoke-TestCase "step-dry-run-does-not-start" {
     [void](Use-FakeTools)
     $failures = New-FailureList

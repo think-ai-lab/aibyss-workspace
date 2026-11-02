@@ -88,6 +88,10 @@ function Invoke-HttpServiceStep {
 
         listen 中で ok でないものは起動しない（ポートが塞がっていて、新しい窓では bind に失敗する）。
 
+        RequiredPaths はポートより先に確かめる。
+        WHY: .env.dev がないと dev のポートとストリームは .env の値へ読み替わるので、動いている prod のプロセスと
+        一致する。先にポートを見ると、それを dev としてスキップし「起動完了」と言ってしまう。
+
     .PARAMETER Name
         サービス名（失敗の一覧に出る）。
 
@@ -145,6 +149,12 @@ function Invoke-HttpServiceStep {
     # 200 でも、バスを読んでいないなら Suite としては動いていない。起動完了と言わない。
     $disabledReason = "/health が disabled です。REDIS_URL が空で、イベントを受け取っていません"
 
+    $missing = @($RequiredPaths | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($missing.Count -gt 0) {
+        Add-Failure -List $Failures -Name $Name -Reason "起動に要るファイルがありません: $($missing -join ', ')"
+        return [pscustomobject]@{ Outcome = "failed"; Health = $null }
+    }
+
     if (Test-TcpPort -Address $Address -Port $Port -TimeoutMs $ConnectTimeoutMs) {
         $health = Get-ServiceHealth -BaseUrl $baseUrl
         $streamProblem = if ($ExpectedStream) { Get-HealthStreamProblem -Health $health -ExpectedStream $ExpectedStream -Port $Port }
@@ -162,12 +172,6 @@ function Invoke-HttpServiceStep {
         }
         Add-Failure -List $Failures -Name $Name -Reason "port $Port は listen 中ですが /health が 200 ではありません ($(Format-HealthDetail -Health $health))" -Detail @("動いているプロセスを止めてから流し直してください (aibyss stop)")
         return [pscustomobject]@{ Outcome = "failed"; Health = $health }
-    }
-
-    $missing = @($RequiredPaths | Where-Object { -not (Test-Path -LiteralPath $_) })
-    if ($missing.Count -gt 0) {
-        Add-Failure -List $Failures -Name $Name -Reason "起動に要るファイルがありません: $($missing -join ', ')"
-        return [pscustomobject]@{ Outcome = "failed"; Health = $null }
     }
 
     if ($DryRun) {

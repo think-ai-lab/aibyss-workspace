@@ -25,6 +25,9 @@ function New-StartFixture {
     .PARAMETER OmitV2Env
         V2 の .env を置かない。
 
+    .PARAMETER OmitV2DevEnv
+        V2 の .env.dev を置かない。
+
     .PARAMETER LanAddresses
         LAN 側のアドレスとして試すもの。
 
@@ -41,6 +44,7 @@ function New-StartFixture {
         [string[]]$V2EnvDevLines = @(),
         [switch]$OmitC2DevEnv,
         [switch]$OmitV2Env,
+        [switch]$OmitV2DevEnv,
         [string[]]$LanAddresses = @("127.0.0.2"),
         [switch]$PortsInEnvFiles
     )
@@ -69,6 +73,9 @@ function New-StartFixture {
     }
     if ($OmitV2Env) {
         Remove-Item -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env")
+    }
+    if ($OmitV2DevEnv) {
+        Remove-Item -LiteralPath (Join-Path (Join-Path $repoRoot "aibyss-nautilus-v2") ".env.dev")
     }
 
     $ports = @{
@@ -794,6 +801,48 @@ function Read-RecordedWindow {
         $values = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.StringConstantType -eq "SingleQuoted" }, $true) | ForEach-Object { $_.Value })
         [pscustomobject]@{ Command = $fields[0]; Title = $values[0]; Script = $values[1] }
     })
+}
+
+function Invoke-RecordedStart {
+    <#
+    .SYNOPSIS
+        窓を開く代わりに記録する写しで start-services.ps1 を流す。
+
+    .DESCRIPTION
+        WHY: 窓を開かないことを確かめるテストは、壊れると本物の窓を開いてしまう。写しなら記録が残るだけで済む。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER Arguments
+        追加の引数。
+
+    .OUTPUTS
+        PSCustomObject（ExitCode, Text, Windows）
+    #>
+    param($Fixture, [string[]]$Arguments = @())
+    $logPath = Join-Path $Fixture.Dir "windows-$([guid]::NewGuid().ToString('N').Substring(0, 8)).log"
+    $scenario = New-FakeToolScenario -Directory $Fixture.Dir -Rules @{
+        docker = (Get-HealthyDockerRule -Fixture $Fixture)
+        netsh  = @(@{ match = "excludedportrange"; stdout = "" })
+    }
+    $environment = Get-FakeToolEnvironment -Scenario $scenario -Extra @{ AIBYSS_TEST_WINDOW_LOG = $logPath }
+    $result = Invoke-ChildScript -ScriptPath (New-WindowRecordingCopy) -Environment $environment -Arguments (@("-OverridesPath", $Fixture.OverridesPath) + $Arguments)
+    return [pscustomobject]@{ ExitCode = $result.ExitCode; Text = "$($result.StdOut)`n$($result.StdErr)"; Windows = @(Read-RecordedWindow -LogPath $logPath) }
+}
+
+Invoke-TestCase "missing-env-file-does-not-skip-the-running-services-of-the-other-mode" {
+    # .env.dev がないと、dev のポートとストリームは .env の値へ読み替わり、動いている prod のプロセスと一致する。
+    # スキップすると「起動完了 (dev モード)」と言ったまま、本番のサービスを dev として使ってしまう。
+    $fixture = New-StartFixture -PortsInEnvFiles -OmitC2DevEnv -OmitV2DevEnv
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    $run = Invoke-RecordedStart -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2: 起動に要るファイルがありません: .*\.env\.dev'
+    Assert-Match $run.Text '\[FAIL\] V2: 起動に要るファイルがありません: .*\.env\.dev'
+    Assert-NotMatch $run.Text '/health が 200 のためスキップ'
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-Equal 0 $run.Windows.Count "窓を開かない"
 }
 
 Invoke-TestCase "each-window-opens-the-script-of-its-service-and-mode" {
