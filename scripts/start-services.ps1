@@ -163,9 +163,16 @@ if ($Irodori) {
 
 Write-Host "[3/4] C2 ($Mode, port $C2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $c2ScriptPath = Join-Path $cfg.C2Dir "scripts\$RunScript"
-$c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode $Mode) -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $c2ScriptPath)) `
-    -RequiredPaths @($c2ScriptPath, (Join-Path $cfg.C2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.C2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
-    -StartAction { Start-ServiceWindow -WindowTitle "aibyss-c2-$Mode" -ScriptPath $c2ScriptPath }
+# WHY: 設定の誤りは動いているプロセスとの照合では見つからず、窓の中では run スクリプトが拒否するだけなので、先に止める。
+$c2KeyProblem = Get-ServiceStreamKeyProblem -ServiceDir $cfg.C2Dir -Mode $Mode
+if ($c2KeyProblem) {
+    Add-Failure -List $failures -Name "C2" -Reason $c2KeyProblem.Reason -Detail $c2KeyProblem.Detail
+    $c2Step = [pscustomobject]@{ Outcome = "failed"; Health = $null }
+} else {
+    $c2Step = Invoke-HttpServiceStep -Name "C2" -Port $C2Port -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.C2Dir -Mode $Mode) -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $c2ScriptPath)) `
+        -RequiredPaths @($c2ScriptPath, (Join-Path $cfg.C2Dir $ModeEnvFile)) -WaitSec $cfg.WaitSec.C2 -ConnectTimeoutMs $cfg.ConnectTimeoutMs -DryRun:$DryRun `
+        -StartAction { Start-ServiceWindow -WindowTitle "aibyss-c2-$Mode" -ScriptPath $c2ScriptPath }
+}
 if ($c2Step.Outcome -in @("running", "started")) {
     $RunningPorts.Add($C2Port)
 }
@@ -174,9 +181,15 @@ if ($c2Step.Outcome -in @("running", "started")) {
 
 Write-Host "[4/4] V2 ($Mode, port $V2Port) を別ウィンドウで起動..." -ForegroundColor Yellow
 $v2ScriptPath = Join-Path $cfg.V2Dir "scripts\$RunScript"
+$v2KeyProblem = Get-ServiceStreamKeyProblem -ServiceDir $cfg.V2Dir -Mode $Mode
 if ($V2Endpoint.HostProblem) {
     # WHY: 接続で確かめられないアドレスのまま窓を開くと、動いていても上限まで待って赤くなり、原因が読めない。
     Add-Failure -List $failures -Name "V2" -Reason $V2Endpoint.HostProblem
+}
+if ($v2KeyProblem) {
+    Add-Failure -List $failures -Name "V2" -Reason $v2KeyProblem.Reason -Detail $v2KeyProblem.Detail
+}
+if ($V2Endpoint.HostProblem -or $v2KeyProblem) {
     $v2Step = [pscustomobject]@{ Outcome = "failed"; Health = $null }
 } else {
     $v2Step = Invoke-HttpServiceStep -Name "V2" -Port $V2Port -Address $V2Address -Failures $failures -ExpectedStream (Get-ServiceStreamKey -ServiceDir $cfg.V2Dir -Mode $Mode) -ScriptLabel ([System.IO.Path]::GetRelativePath($cfg.RepoRoot, $v2ScriptPath)) `

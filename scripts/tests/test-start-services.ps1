@@ -845,6 +845,181 @@ Invoke-TestCase "missing-env-file-does-not-skip-the-running-services-of-the-othe
     Assert-Equal 0 $run.Windows.Count "窓を開かない"
 }
 
+function Set-ServiceEnvFile {
+    <#
+    .SYNOPSIS
+        偽のリポジトリの環境ファイルを書き直す。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER Repo
+        リポジトリの名前。
+
+    .PARAMETER Name
+        ファイルの名前（.env, .env.dev）。
+
+    .PARAMETER Lines
+        書く行。
+    #>
+    param($Fixture, [string]$Repo, [string]$Name, [string[]]$Lines)
+    Set-Content -LiteralPath (Join-Path (Join-Path $Fixture.RepoRoot $Repo) $Name) -Value $Lines -Encoding UTF8
+}
+
+function Start-FakeV2OnStream {
+    <#
+    .SYNOPSIS
+        指定のストリームを読む偽の V2 を立てる。
+
+    .PARAMETER Fixture
+        New-StartFixture の結果。
+
+    .PARAMETER Stream
+        V2 の /health が返すストリーム。
+    #>
+    param($Fixture, [string]$Stream)
+    [void](Start-FakeHttpServer -Port $Fixture.Ports.V2 -Routes @{ "/health" = @{ Status = 200; Body = "{`"status`":`"ok`",`"stream`":`"$Stream`",`"ws_clients`":{`"total`":0,`"loopback`":0,`"lan`":0}}" } })
+}
+
+Invoke-TestCase "dev-with-a-v2-env-dev-without-the-line-is-listed" {
+    # .env.dev に行がないと、V2 は .env の本番のストリームを読む。期待の値も同じ設定から読むので、
+    # 動いている V2 との照合は一致してしまい、起動完了と言う。
+    $fixture = New-StartFixture
+    Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-nautilus-v2" -Name ".env.dev" -Lines @("# REDIS_STREAM_KEY の行がない")
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    Start-FakeV2OnStream -Fixture $fixture -Stream "aibyss:events"
+    $run = Invoke-RecordedStart -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: dev の REDIS_STREAM_KEY が本番の aibyss:events です'
+    Assert-Match $run.Text 'run_dev\.ps1'
+    Assert-Match $run.Text 'aibyss-nautilus-v2 の \.env\.dev に REDIS_STREAM_KEY=aibyss:events-dev を書いて'
+    Assert-NotMatch $run.Text '\[FAIL\] C2' "C2 は正しい"
+    Assert-NotMatch $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-Equal 0 $run.Windows.Count "窓を開かない"
+}
+
+Invoke-TestCase "dev-without-any-stream-setting-is-listed-without-opening-a-window" {
+    # 未設定は本番のストリームへ向く。run スクリプトが窓の中で止まるのを、上限まで待たない。
+    $fixture = New-StartFixture
+    Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-nautilus-v2" -Name ".env" -Lines @("# REDIS_STREAM_KEY の行がない")
+    Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-nautilus-v2" -Name ".env.dev" -Lines @("# REDIS_STREAM_KEY の行がない")
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    $run = Invoke-RecordedStart -Fixture $fixture
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: dev の REDIS_STREAM_KEY が未設定です'
+    Assert-NotMatch $run.Text '秒待っても'
+    Assert-Equal 0 $run.Windows.Count "窓を開かない"
+}
+
+Invoke-TestCase "prod-with-a-dev-stream-in-the-v2-env-is-listed-while-v2-runs" {
+    # V2 の .env が dev の値だと、動いている dev の V2 と照合が一致して「起動完了 (prod モード)」と言う。
+    # 本番の字幕は出ないまま、V2 が止まっていれば run_prod.ps1 が拒否するので、動いているかどうかで判定が逆になる。
+    $fixture = New-StartFixture -V2EnvLines @("REDIS_STREAM_KEY=aibyss:events-dev")
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    Start-FakeV2OnStream -Fixture $fixture -Stream "aibyss:events-dev"
+    $run = Invoke-RecordedStart -Fixture $fixture -Arguments @("-Mode", "prod")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: prod の REDIS_STREAM_KEY が dev の aibyss:events-dev です'
+    Assert-Match $run.Text 'run_prod\.ps1'
+    Assert-Match $run.Text 'aibyss-nautilus-v2 の \.env を REDIS_STREAM_KEY=aibyss:events へ直して'
+    Assert-NotMatch $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
+    Assert-NotMatch $run.Text '起動完了'
+    Assert-Equal 0 $run.Windows.Count "窓を開かない"
+}
+
+Invoke-TestCase "prod-with-a-dev-stream-in-the-v2-env-is-listed-by-dry-run" {
+    # -DryRun が問題なしと言うと、本番の起動は run_prod.ps1 の拒否で 60 秒後に赤くなる。
+    $fixture = New-StartFixture -V2EnvLines @("REDIS_STREAM_KEY=aibyss:events-dev")
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: prod の REDIS_STREAM_KEY が dev の aibyss:events-dev です'
+    Assert-Match $run.Text '判定: 問題があります'
+    Assert-NotMatch $run.Text '\[dry-run\] V2 の窓'
+}
+
+Invoke-TestCase "prod-with-an-empty-stream-in-the-v2-env-is-listed" {
+    # 空の値は既定へ戻らず、空の名前のストリームを読むので、本番の字幕が 1 つも出ない。
+    $fixture = New-StartFixture -V2EnvLines @("REDIS_STREAM_KEY=")
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: prod の REDIS_STREAM_KEY が空です'
+    Assert-NotMatch $run.Text '\[dry-run\] V2 の窓'
+}
+
+Invoke-TestCase "prod-without-a-stream-line-is-allowed" {
+    # 未設定は既定の本番へ向くので、prod では正しい。
+    $fixture = New-StartFixture
+    Set-ServiceEnvFile -Fixture $fixture -Repo "aibyss-nautilus-v2" -Name ".env" -Lines @("# REDIS_STREAM_KEY の行がない")
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "スキップ \(port $($fixture.Ports.V2)\)"
+}
+
+Invoke-TestCase "dev-with-the-dev-stream-in-both-v2-env-files-stays-green" {
+    # V2 は .env も dev の値でよい。prod の設定と比べると、この正しい dev を赤くしてしまう。
+    $fixture = New-StartFixture -V2EnvLines @("REDIS_STREAM_KEY=aibyss:events-dev")
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-RecordedStart -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text '起動完了 \(dev モード\)'
+    Assert-Equal 0 $run.Windows.Count "動いているので窓を開かない"
+}
+
+Invoke-TestCase "custom-stream-names-pass-in-both-modes" {
+    $dev = New-StartFixture -V2EnvDevLines @("REDIS_STREAM_KEY=x:custom-dev")
+    Start-HealthyServices -Fixture $dev -SkipV2
+    Start-FakeV2OnStream -Fixture $dev -Stream "x:custom-dev"
+    $devRun = Invoke-StartServices -Fixture $dev -DockerRules (Get-HealthyDockerRule -Fixture $dev) -Arguments @("-DryRun")
+    Assert-Equal 0 $devRun.ExitCode $devRun.Text
+    Assert-Match $devRun.Text "スキップ \(port $($dev.Ports.V2)\)"
+
+    $prod = New-StartFixture -V2EnvLines @("REDIS_STREAM_KEY=x:custom-prod")
+    Start-HealthyServices -Fixture $prod -C2Port $prod.Ports.C2Prod -Stream "aibyss:events" -SkipV2
+    Start-FakeV2OnStream -Fixture $prod -Stream "x:custom-prod"
+    $prodRun = Invoke-StartServices -Fixture $prod -DockerRules (Get-HealthyDockerRule -Fixture $prod) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $prodRun.ExitCode $prodRun.Text
+    Assert-Match $prodRun.Text "スキップ \(port $($prod.Ports.V2)\)"
+}
+
+Invoke-TestCase "c2-stream-setting-is-checked-too" {
+    $dev = New-StartFixture
+    Set-ServiceEnvFile -Fixture $dev -Repo "aibyss-coral-chronicle" -Name ".env.dev" -Lines @("REDIS_STREAM_KEY=aibyss:events")
+    Start-HealthyServices -Fixture $dev -SkipC2
+    [void](Start-FakeHttpServer -Port $dev.Ports.C2Dev -Routes @{ "/health" = @{ Status = 200; Body = '{"status":"ok","stream":"aibyss:events","last_read_age_sec":1.0}' } })
+    $devRun = Invoke-RecordedStart -Fixture $dev
+    Assert-Equal 1 $devRun.ExitCode $devRun.Text
+    Assert-Match $devRun.Text '\[FAIL\] C2: dev の REDIS_STREAM_KEY が本番の aibyss:events です'
+    Assert-Match $devRun.Text 'aibyss-coral-chronicle の \.env\.dev に'
+    Assert-NotMatch $devRun.Text '\[FAIL\] V2' "V2 は正しい"
+    Assert-Equal 0 $devRun.Windows.Count "窓を開かない"
+
+    $prod = New-StartFixture
+    Set-ServiceEnvFile -Fixture $prod -Repo "aibyss-coral-chronicle" -Name ".env" -Lines @("REDIS_STREAM_KEY=aibyss:events-dev")
+    Start-HealthyServices -Fixture $prod -C2Port $prod.Ports.C2Prod -Stream "aibyss:events-dev" -SkipV2
+    Start-FakeV2OnStream -Fixture $prod -Stream "aibyss:events"
+    $prodRun = Invoke-RecordedStart -Fixture $prod -Arguments @("-Mode", "prod")
+    Assert-Equal 1 $prodRun.ExitCode $prodRun.Text
+    Assert-Match $prodRun.Text '\[FAIL\] C2: prod の REDIS_STREAM_KEY が dev の aibyss:events-dev です'
+    Assert-Match $prodRun.Text 'aibyss-coral-chronicle の \.env を'
+    Assert-NotMatch $prodRun.Text '\[FAIL\] V2' "V2 は正しい"
+    Assert-Equal 0 $prodRun.Windows.Count "窓を開かない"
+}
+
+Invoke-TestCase "v2-host-and-stream-problems-are-both-listed" {
+    # 直して流し直すたびに次の失敗に出会わないよう、まとめて出す。
+    $fixture = New-StartFixture -V2EnvDevLines @("V2_HUD_HOST=::1", "REDIS_STREAM_KEY=")
+    Start-HealthyServices -Fixture $fixture -SkipV2
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] V2: .*IPv4 のアドレスを書いてください'
+    Assert-Match $run.Text '\[FAIL\] V2: dev の REDIS_STREAM_KEY が空です'
+    Assert-NotMatch $run.Text '\[dry-run\] V2 の窓'
+}
+
 Invoke-TestCase "each-window-opens-the-script-of-its-service-and-mode" {
     # C2 と V2 と irodori が動いていないときの起動。窓は記録だけで開かないので、どのサービスも上限まで待って赤くなる。
     foreach ($mode in @("dev", "prod")) {

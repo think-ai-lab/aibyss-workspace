@@ -72,6 +72,75 @@ function Get-ServiceWindowArgument {
     return @("-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded)
 }
 
+function Get-ServiceStreamKeyProblem {
+    <#
+    .SYNOPSIS
+        サービスの REDIS_STREAM_KEY が、そのモードの run スクリプトが拒否する値かを確かめ、説明を返す。
+
+    .DESCRIPTION
+        設定の素の値（Get-ServiceEnvValue）を見る。次の値は C2 と V2 の run スクリプトも起動せずに止まる。
+          dev : 未設定、空、空白だけ、aibyss:events（未設定は既定の本番へ向く）
+          prod: 設定されているのに空か空白だけ、aibyss:events-dev（未設定は既定の本番へ向くので通す）
+        比べ方も run スクリプトと同じにする（大文字と小文字を区別しない）。独自のストリーム名は通す。
+
+        WHY: 動いているプロセスとの照合は、期待の値を同じ設定から読むので、設定そのものの誤りを見つけられない。
+        V2 の .env が dev の値のまま prod を起動すると、動いている dev の V2 と一致して「起動完了」と言う。V2 が
+        止まっていれば run スクリプトが窓の中で拒否するので、動いているかどうかで判定が逆になる。
+
+        もう一方のモードの設定とは比べない。
+        WHY: V2 は .env と .env.dev の両方が dev の値でも dev として正しく動く。比べると、その dev を赤くする。
+
+        そのモードの環境ファイルがなければ判定しない。
+        WHY: 本当の原因は「起動に要るファイルがありません」のほう。ないファイルの行を直す案内は役に立たない。
+
+    .PARAMETER ServiceDir
+        サービスのリポジトリの場所。
+
+    .PARAMETER Mode
+        dev または prod。
+
+    .OUTPUTS
+        PSCustomObject（Reason, Detail）。問題がなければ $null
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ServiceDir,
+        [Parameter(Mandatory)][ValidateSet("dev", "prod")][string]$Mode
+    )
+
+    $envFile = if ($Mode -eq "dev") { ".env.dev" } else { ".env" }
+    if (-not (Test-Path -LiteralPath (Join-Path $ServiceDir $envFile))) {
+        return $null
+    }
+
+    $value = Get-ServiceEnvValue -ServiceDir $ServiceDir -Mode $Mode -Name "REDIS_STREAM_KEY"
+    $isBlank = [string]::IsNullOrWhiteSpace($value)
+    $repo = Split-Path -Leaf $ServiceDir
+
+    if ($Mode -eq "dev") {
+        $reason = if ($null -eq $value) {
+            "dev の REDIS_STREAM_KEY が未設定です。未設定は本番の aibyss:events を読みます"
+        } elseif ($isBlank) {
+            "dev の REDIS_STREAM_KEY が空です。どのイベントも届きません"
+        } elseif ($value -eq "aibyss:events") {
+            "dev の REDIS_STREAM_KEY が本番の aibyss:events です"
+        }
+        $fix = "$repo の .env.dev に REDIS_STREAM_KEY=aibyss:events-dev を書いてください"
+    } else {
+        $reason = if ($null -ne $value -and $isBlank) {
+            "prod の REDIS_STREAM_KEY が空です。どのイベントも届きません"
+        } elseif ($value -eq "aibyss:events-dev") {
+            "prod の REDIS_STREAM_KEY が dev の aibyss:events-dev です。本番のイベントが届きません"
+        }
+        # WHY: .env に行がなければ、シェルに残った値がそのまま窓へ渡るので、.env を見ても直す行が見つからない。
+        $fix = "$repo の .env を REDIS_STREAM_KEY=aibyss:events へ直してください。.env に行がなければ、シェルに残った値を外してください (Remove-Item Env:REDIS_STREAM_KEY)"
+    }
+
+    if (-not $reason) {
+        return $null
+    }
+    return [pscustomobject]@{ Reason = "$reason。$(Get-RunScriptName -Mode $Mode) もこの値では起動しません"; Detail = @($fix) }
+}
+
 function Invoke-HttpServiceStep {
     <#
     .SYNOPSIS

@@ -282,6 +282,137 @@ Invoke-TestCase "step-dry-run-names-the-script-it-would-open" {
     Assert-Match $text '\[dry-run\] C2 の窓を開き、aibyss-coral-chronicle\\scripts\\run_prod\.ps1 を流して'
 }
 
+# ─── REDIS_STREAM_KEY の値の確認 ──────────────────────────────
+
+function New-StreamKeyServiceDir {
+    <#
+    .SYNOPSIS
+        .env と .env.dev を置いた偽のサービスのディレクトリを作る。
+
+    .PARAMETER EnvLines
+        .env の行。$null なら .env を置かない。
+
+    .PARAMETER EnvDevLines
+        .env.dev の行。$null なら .env.dev を置かない。
+
+    .OUTPUTS
+        string（ディレクトリのパス）
+    #>
+    param([string[]]$EnvLines = @(), [string[]]$EnvDevLines = @())
+    $directory = Join-Path (New-TestSandbox) "aibyss-nautilus-v2"
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    if ($null -ne $EnvLines) {
+        [System.IO.File]::WriteAllLines((Join-Path $directory ".env"), [string[]]$EnvLines)
+    }
+    if ($null -ne $EnvDevLines) {
+        [System.IO.File]::WriteAllLines((Join-Path $directory ".env.dev"), [string[]]$EnvDevLines)
+    }
+    return $directory
+}
+
+function Invoke-WithShellStreamKey {
+    <#
+    .SYNOPSIS
+        このプロセスの REDIS_STREAM_KEY を差し替えて処理を流し、元へ戻す。
+
+    .DESCRIPTION
+        WHY: Get-ServiceEnvValue はプロセスの環境変数も読むので、流したシェルの値が結果を変えないようにする。
+
+    .PARAMETER Value
+        差し替える値。$null なら外す。
+
+    .PARAMETER Body
+        流す処理。
+    #>
+    param($Value, [Parameter(Mandatory)][scriptblock]$Body)
+    $saved = $env:REDIS_STREAM_KEY
+    $env:REDIS_STREAM_KEY = $Value
+    try {
+        & $Body
+    } finally {
+        $env:REDIS_STREAM_KEY = $saved
+    }
+}
+
+Invoke-TestCase "stream-key-problem-matches-what-the-run-scripts-refuse" {
+    $prodLine = "REDIS_STREAM_KEY=aibyss:events"
+    $devLine = "REDIS_STREAM_KEY=aibyss:events-dev"
+    # Expect は Reason の正規表現。$null は問題なし。
+    $cases = @(
+        @{ Mode = "dev"; Env = @(); Dev = @(); Expect = '未設定です' },
+        @{ Mode = "dev"; Env = @($prodLine); Dev = @("REDIS_STREAM_KEY="); Expect = '空です' },
+        @{ Mode = "dev"; Env = @($prodLine); Dev = @('REDIS_STREAM_KEY="   "'); Expect = '空です' },
+        @{ Mode = "dev"; Env = @(); Dev = @($prodLine); Expect = '本番の aibyss:events です' },
+        @{ Mode = "dev"; Env = @($prodLine); Dev = @(); Expect = '本番の aibyss:events です' },
+        @{ Mode = "dev"; Env = @(); Dev = @("REDIS_STREAM_KEY=AIBYSS:EVENTS"); Expect = '本番の aibyss:events です' },
+        @{ Mode = "dev"; Env = @($prodLine); Dev = @($devLine); Expect = $null },
+        # V2 は .env も dev の値でよい。prod の設定と比べると正しい dev を赤くする。
+        @{ Mode = "dev"; Env = @($devLine); Dev = @($devLine); Expect = $null },
+        @{ Mode = "dev"; Env = @($devLine); Dev = @(); Expect = $null },
+        @{ Mode = "dev"; Env = @($prodLine); Dev = @("REDIS_STREAM_KEY=x:custom"); Expect = $null },
+        # 未設定は既定の本番へ向くので、prod では正しい。
+        @{ Mode = "prod"; Env = @(); Dev = @(); Expect = $null },
+        @{ Mode = "prod"; Env = @($prodLine); Dev = @(); Expect = $null },
+        @{ Mode = "prod"; Env = @("REDIS_STREAM_KEY=x:custom"); Dev = @(); Expect = $null },
+        @{ Mode = "prod"; Env = @("REDIS_STREAM_KEY="); Dev = @(); Expect = '空です' },
+        @{ Mode = "prod"; Env = @('REDIS_STREAM_KEY="   "'); Dev = @(); Expect = '空です' },
+        @{ Mode = "prod"; Env = @($devLine); Dev = @(); Expect = 'dev の aibyss:events-dev です' },
+        @{ Mode = "prod"; Env = @("REDIS_STREAM_KEY=AIBYSS:EVENTS-DEV"); Dev = @(); Expect = 'dev の aibyss:events-dev です' },
+        # prod は .env.dev を読まない。
+        @{ Mode = "prod"; Env = @($prodLine); Dev = @("REDIS_STREAM_KEY="); Expect = $null },
+        @{ Mode = "prod"; Env = @($prodLine); Dev = @($devLine); Expect = $null }
+    )
+    Invoke-WithShellStreamKey -Value $null -Body {
+        foreach ($case in $cases) {
+            $directory = New-StreamKeyServiceDir -EnvLines $case.Env -EnvDevLines $case.Dev
+            $problem = Get-ServiceStreamKeyProblem -ServiceDir $directory -Mode $case.Mode
+            $label = "$($case.Mode) .env=[$($case.Env -join ',')] .env.dev=[$($case.Dev -join ',')]"
+            if ($null -eq $case.Expect) {
+                Assert-Equal $null $problem "問題なしのはず: $label"
+            } else {
+                Assert-True $problem "問題になるはず: $label"
+                Assert-Match $problem.Reason $case.Expect $label
+            }
+        }
+    }
+}
+
+Invoke-TestCase "stream-key-problem-says-which-file-to-fix" {
+    Invoke-WithShellStreamKey -Value $null -Body {
+        $dev = Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @() -EnvDevLines @()) -Mode "dev"
+        Assert-Match $dev.Reason 'run_dev\.ps1'
+        Assert-Match ($dev.Detail -join " ") 'aibyss-nautilus-v2 の \.env\.dev に REDIS_STREAM_KEY=aibyss:events-dev を書いて'
+
+        $prod = Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @("REDIS_STREAM_KEY=aibyss:events-dev") -EnvDevLines @()) -Mode "prod"
+        Assert-Match $prod.Reason 'run_prod\.ps1'
+        Assert-Match ($prod.Detail -join " ") 'aibyss-nautilus-v2 の \.env を REDIS_STREAM_KEY=aibyss:events へ直して'
+    }
+}
+
+Invoke-TestCase "stream-key-problem-reads-the-shell-when-no-file-has-the-line" {
+    # run スクリプトと同じ優先順。窓はこのシェルの環境を受け継ぐので、ファイルに行がなければシェルの値で動く。
+    Invoke-WithShellStreamKey -Value "aibyss:events-dev" -Body {
+        Assert-Equal $null (Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @() -EnvDevLines @()) -Mode "dev")
+        $prod = Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @() -EnvDevLines @()) -Mode "prod"
+        Assert-Match $prod.Reason 'dev の aibyss:events-dev です'
+        Assert-Match ($prod.Detail -join " ") 'Remove-Item Env:REDIS_STREAM_KEY'
+    }
+    Invoke-WithShellStreamKey -Value "aibyss:events" -Body {
+        # ファイルの値が勝つ。
+        Assert-Equal $null (Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @() -EnvDevLines @("REDIS_STREAM_KEY=aibyss:events-dev")) -Mode "dev")
+    }
+}
+
+Invoke-TestCase "stream-key-problem-leaves-a-missing-env-file-to-the-file-check" {
+    # ないファイルの行を直す案内は役に立たない。「起動に要るファイルがありません」を本当の原因として出す。
+    Invoke-WithShellStreamKey -Value "aibyss:events-dev" -Body {
+        Assert-Equal $null (Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines $null -EnvDevLines @()) -Mode "prod")
+    }
+    Invoke-WithShellStreamKey -Value $null -Body {
+        Assert-Equal $null (Get-ServiceStreamKeyProblem -ServiceDir (New-StreamKeyServiceDir -EnvLines @("REDIS_STREAM_KEY=aibyss:events") -EnvDevLines $null) -Mode "dev")
+    }
+}
+
 # ─── 窓の引数 ─────────────────────────────────────────────────
 
 function ConvertFrom-WindowArgument {

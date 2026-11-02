@@ -105,6 +105,7 @@ Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いてい�
 | Redis: 毎回 `docker compose up -d --wait --wait-timeout 60 redis` | 即 `exit 1`（C2 や V2 の窓を開かない） |
 | VOICEVOX: `/version` が固定版（ポートが開いていても版を見る） | 一覧に積む |
 | C2 / V2: run スクリプトと、そのモードの環境ファイル（dev は `.env.dev`、prod は `.env`）がある。動いているプロセスを見るより先に確かめる | なければ窓を開かず一覧に積む（`.env.dev` がないと dev の設定は `.env` の値へ読み替わるので、動いている prod をスキップしない） |
+| C2 / V2: そのモードの `REDIS_STREAM_KEY` の値が、run スクリプトの拒否する値でない（dev は未設定、空、`aibyss:events`。prod は空、`aibyss:events-dev`。独自のストリーム名は通す） | 窓を開かず、動いているプロセスも見ずに一覧に積む（直す環境ファイルを添える） |
 | C2 / V2: `/health` が 200 で、読んでいるストリーム（`stream`）がそのモードの設定と同じ。起動済みでスキップするのもこのときだけ | listen 中で 503 か別のストリームなら窓を開かず一覧に積む |
 | 認証のないポート（6379, 15021, C2 の dev と prod）が `127.0.0.1` へ繋がり、LAN 側のアドレスへは繋がらない | 一覧に積む（Docker の分は `docker ps` の Ports も見る）。LAN 側のアドレスが見つからなければ、黄色で「LAN の確認なし」と出す |
 | V2 のポートも同じ（`V2_HUD_HOST` が未指定か loopback の値のとき。`0.0.0.0` などの LAN へ出す指定なら確認から外す） | 一覧に積む |
@@ -329,6 +330,7 @@ pwsh -File .\scripts\tests\run-all.ps1
 | `aibyss stop` で「Suite のサービスではないので止めません」 | そのポートを別のプログラムが使っている。名前と PID を見て、そのプログラムを止めるか、Suite のポートを変える（`C2_API_PORT`, `V2_HUD_PORT`）。Suite のサービスなのに出るときは、管理者の窓で動かしていてコマンドラインを読めない。その窓で止める |
 | `aibyss stop` で `[FAIL] 設定の外のサービス` | 設定を書き換える前に起動したサービスなどが残っていて止められないか、プロセスの一覧（`Win32_Process`）を読めない。タスク マネージャーなどで確かめて止めてから流し直す |
 | `[FAIL] C2` で `.env.dev` がない | `cp .env.dev.example .env.dev`（V2 は `cp .env.example .env.dev` して `REDIS_STREAM_KEY` を変更） |
+| `[FAIL] C2` / `[FAIL] V2` で「`REDIS_STREAM_KEY` が未設定です」「空です」「本番の `aibyss:events` です」「dev の `aibyss:events-dev` です」 | そのモードの run スクリプトも起動しない値が設定に書いてある。添えられた案内のとおりに dev は `.env.dev`、prod は `.env` を直す |
 | `/health` が `disabled` | そのサービスの `.env` の `REDIS_URL` が空で、イベントを受け取っていない |
 | `[FAIL] VOICEVOX` で版が違う | `docker rm -f aibyss-voicevox` で古いコンテナを消してから流し直す |
 | `excludedportrange` の行が添えられている | そのポートは Windows が予約していて bind できない。別のポートへ変えるか（`C2_API_PORT`, `V2_HUD_PORT` を `.env` か `.env.dev` に書く。L2 の `L2_C2_URL`, `L2_V2_URL` も合わせる）、予約を解放する |
