@@ -672,6 +672,37 @@ function Stop-LeftoverServiceProcess {
     return $(if ($remainingIds.Count -gt 0) { "failed" } else { "stopped" })
 }
 
+function Write-L2RunLoopNotice {
+    <#
+    .SYNOPSIS
+        L2 の run_loop が動いていれば、止めずに黄色で知らせる。
+
+    .DESCRIPTION
+        WHY: L2 は対話的に別の窓で動かすものなので、stop は止めない。ただ、「停止完了」だけを読んで dev の L2 を
+        残したまま prod を起動すると、2 つの run_loop が同時に動く。L2 には多重起動の防止がない。
+
+    .PARAMETER Processes
+        プロセスの一覧（Find-SuiteServiceProcess へ渡す形）。
+
+    .PARAMETER Pattern
+        コマンドラインの正規表現（Get-SuiteConfig の L2ProcessPattern）。
+
+    .PARAMETER Names
+        プロセスの名前の一覧（Get-SuiteConfig の L2ProcessNames）。
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Processes = @(),
+        [Parameter(Mandatory)][string]$Pattern,
+        [Parameter(Mandatory)][string[]]$Names
+    )
+
+    $running = @(Find-SuiteServiceProcess -Processes $Processes -Pattern $Pattern -Names $Names)
+    if ($running.Count -gt 0) {
+        $labels = @($running | ForEach-Object { "$($_.Name) PID=$($_.ProcessId)" }) -join ", "
+        Write-Host "  L2 の run_loop が動いています。aibyss stop では止まりません。L2 の窓で Ctrl+C してください ($labels)" -ForegroundColor Yellow
+    }
+}
+
 function Get-MissingStopOverride {
     <#
     .SYNOPSIS

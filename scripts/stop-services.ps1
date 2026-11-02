@@ -147,6 +147,15 @@ if ($StopRedis) {
     Write-Host "  Redis: 稼働継続 (停止するには -StopRedis を指定)" -ForegroundColor Gray
 }
 
+# ─── L2 ───────────────────────────────────────────────────────
+
+# 止めずに知らせるだけ。一覧が読めないときは省く（設定の外のサービスの確認が先に赤くなっている）。
+try {
+    Write-L2RunLoopNotice -Processes @(& $listProcesses) -Pattern $cfg.L2ProcessPattern -Names $cfg.L2ProcessNames
+} catch {
+    $null = $_
+}
+
 # ─── 完了 ─────────────────────────────────────────────────────
 
 if ($failures.Count -gt 0) {

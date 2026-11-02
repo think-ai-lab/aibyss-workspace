@@ -187,6 +187,9 @@ function New-StopFixture {
     .PARAMETER Services
         Suite のサービスとして扱う使い捨て（Start-DisposableListener の結果）。ここにないものは別のプログラムになる。
 
+    .PARAMETER L2Processes
+        L2 の run_loop として扱う使い捨て。
+
     .OUTPUTS
         PSCustomObject（Dir, RepoRoot, Ports, OverridesPath）
     #>
@@ -196,7 +199,8 @@ function New-StopFixture {
         [string[]]$V2EnvLines = @(),
         [string[]]$C2EnvLines = @(),
         [string[]]$Omit = @(),
-        [object[]]$Services = @()
+        [object[]]$Services = @(),
+        [object[]]$L2Processes = @()
     )
 
     $sandbox = New-TestSandbox
@@ -228,7 +232,7 @@ function New-StopFixture {
         service_process_pattern = if ($Services.Count -gt 0) { @($Services | ForEach-Object { $_.Marker }) -join "|" } else { "aibyss-test-no-service-$([guid]::NewGuid().ToString('N'))" }
         service_process_names = @("pwsh.exe")
         # 実の L2 が動いていても知らせの有無が変わらないように、L2 の形も差し替える。
-        l2_process_pattern   = "aibyss-test-no-l2-$([guid]::NewGuid().ToString('N'))"
+        l2_process_pattern   = if ($L2Processes.Count -gt 0) { @($L2Processes | ForEach-Object { $_.Marker }) -join "|" } else { "aibyss-test-no-l2-$([guid]::NewGuid().ToString('N'))" }
         l2_process_names     = @("pwsh.exe")
         connect_timeout_ms   = 300
     }
@@ -883,6 +887,21 @@ Invoke-TestCase "excluded-ids-are-not-leftovers" {
     Assert-Equal 0 $failures.Count
 }
 
+# ─── L2 の知らせ ──────────────────────────────────────────────
+
+Invoke-TestCase "l2-notice-names-the-run-loop-and-says-nothing-otherwise" {
+    $pattern = $script:DefaultConfig.L2ProcessPattern
+    $names = $script:DefaultConfig.L2ProcessNames
+    $rows = @(
+        [pscustomobject]@{ ProcessId = 31; ParentProcessId = 1; Name = "python.exe"; CommandLine = '"C:\work\repos\aibyss-lab-lounge\.venv\Scripts\python.exe" -m lab_lounge.run_loop --wake-backend bg-continuous' },
+        [pscustomobject]@{ ProcessId = 32; ParentProcessId = 31; Name = "python.exe"; CommandLine = '"C:\work\python\cpython-3.12\python.exe" -m lab_lounge.run_loop --wake-backend bg-continuous' },
+        [pscustomobject]@{ ProcessId = 33; ParentProcessId = 1; Name = "pwsh.exe"; CommandLine = 'pwsh -Command Select-String lab_lounge.run_loop' }
+    )
+    $text = Write-L2RunLoopNotice -Processes $rows -Pattern $pattern -Names $names 6>&1 | Out-String
+    Assert-Match $text "L2 の run_loop が動いています。aibyss stop では止まりません。L2 の窓で Ctrl\+C してください \(python\.exe PID=31, python\.exe PID=32\)"
+    Assert-Equal "" ((Write-L2RunLoopNotice -Processes @($rows[2]) -Pattern $pattern -Names $names 6>&1 | Out-String).Trim()) "動いていなければ何も言わない"
+}
+
 # ─── 窓を閉じる対象 ───────────────────────────────────────────
 
 Invoke-TestCase "window-pattern-matches-only-the-service-windows" {
@@ -1068,6 +1087,7 @@ Invoke-TestCase "all-stopped-exits-0-and-keeps-redis" {
     Assert-Match $run.Text '停止完了'
     Assert-NotMatch $run.Text '\[FAIL\]'
     Assert-NotMatch $run.Text '設定の外で動いていた'
+    Assert-NotMatch $run.Text 'L2 の run_loop'
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario -Tool "docker" | Where-Object { $_.joined -match '^(stop|compose)' }).Count
 }
 
@@ -1271,6 +1291,18 @@ Invoke-TestCase "a-whole-chain-outside-the-settings-is-stopped" {
     Assert-True ($chain.Parent.WaitForExit(5000)) "親"
     Assert-Match $run.Text "設定の外で動いていた pwsh\.exe PID=$($chain.Child.Id): 停止"
     Assert-False (Test-TcpPort -Port $chain.Port -TimeoutMs 300)
+}
+
+Invoke-TestCase "a-running-l2-is-pointed-out-and-left-alone" {
+    # stop は L2 を止めない。切り替えの前に止め忘れないように知らせる。終了コードは変えない。
+    $l2 = Start-DisposableListener
+    $fixture = New-StopFixture -L2Processes @($l2)
+    $run = Invoke-StopServices -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text "L2 の run_loop が動いています。aibyss stop では止まりません。L2 の窓で Ctrl\+C してください \(pwsh\.exe PID=$($l2.Process.Id)\)"
+    Assert-Match $run.Text '停止完了'
+    Assert-False $l2.Process.HasExited "L2 は動いたまま"
+    $l2.Process.Kill()
 }
 
 Invoke-TestCase "unreadable-port-is-listed-without-probing" {
