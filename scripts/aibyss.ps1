@@ -98,6 +98,7 @@
 
     【dev と prod の切り替え】
       先に stop で止める。V2 は dev と prod で同じポートを使うので、別のモードの V2 が残っていると start が失敗する。
+      L2 は stop では止まらない。先に L2 の窓を Ctrl+C で止める。
 
 .LINK
     start-services.ps1

@@ -112,7 +112,7 @@ Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いてい�
 
 C2 と V2 のポートの既定は 8101（C2 の dev）, 8100（C2 の prod）, 3200（V2）です。`.env` などに `C2_API_PORT`, `V2_HUD_PORT` を書くと、`start`, `stop`, `status` も同じ値を見ます。読む順は各サービスの run スクリプトと同じで、dev は `.env.dev` > `.env` > プロセスの環境変数、prod は `.env` > プロセスの環境変数です。そのモードで使う値をポート番号として読めないときは、何かを動かす前に一覧に積みます。使わないモードの値（`start prod` のときの `.env.dev` など）は、黄色で知らせて続けます。C2 のポートが読めないときは、その C2 のポートが LAN へ出ていないかの確認を省き、省いたことを黄色で出します。
 
-**dev と prod を切り替えるときは、先に `aibyss stop` で止めます。** V2 は dev と prod で同じポートを使うので、dev の V2 が残ったまま prod を起動すると、`/health` は 200 なのに本番の字幕と bubble が出ません。`start` はこの状態を見つけると次のように止まります。
+**dev と prod を切り替えるときは、先に `aibyss stop` で止めます。** L2 は `aibyss stop` では止まらないので、その前に L2 の窓を Ctrl+C で止めます。V2 は dev と prod で同じポートを使うので、dev の V2 が残ったまま prod を起動すると、`/health` は 200 なのに本番の字幕と bubble が出ません。`start` はこの状態を見つけると次のように止まります。
 
 ```text
 [FAIL] V2: port 3200 は aibyss:events-dev を読んでいます (期待: aibyss:events)。別のモードで動いています
