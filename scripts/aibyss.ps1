@@ -1,4 +1,5 @@
 #Requires -Version 7.5
+
 <#
 .SYNOPSIS
     A.I.byss Suite — オーケストレーターファサード（港の制御卓）。

@@ -93,4 +93,14 @@ Invoke-TestCase "no-arguments-shows-help-and-exits-0" {
     Assert-False (Test-Path -LiteralPath $copy.ArgsPath) "ヘルプでは起動しない"
 }
 
+Invoke-TestCase "detailed-shows-the-comment-based-help" {
+    # #Requires の行のすぐ下にヘルプのコメントを置くと、PowerShell は 2 つを 1 つのコメントとして読み、ヘルプを捨てる。
+    $copy = New-AibyssCopy -ExitCode 9
+    $result = Invoke-ChildScript -ScriptPath $copy.Script -Arguments @("-Detailed")
+    Assert-Equal 0 $result.ExitCode $result.StdOut
+    Assert-Match $result.StdOut 'オーケストレーターファサード'
+    Assert-Match $result.StdOut 'L2 は stop では止まらない'
+    Assert-False (Test-Path -LiteralPath $copy.ArgsPath) "ヘルプでは起動しない"
+}
+
 Complete-TestFile -ResultPath $ResultPath
