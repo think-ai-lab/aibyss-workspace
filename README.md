@@ -346,6 +346,8 @@ pwsh -File .\scripts\tests\run-all.ps1
 
 ## ローカル実行の流れ
 
+> **本番のデータがある機械では流さないでください。** Step 1 と Step 6 の手順は `aibyss:events` と `c2.db` に残ります（正史は追記のみで、戻しにくいです）。1 往復の確認は、既定で dev へ流す `scripts/smoke-real-e2e.ps1` を使います。
+
 Walking Skeleton の実装状況に合わせて段階的に整備しています。  
 各 Step の詳細と決定事項は [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) を参照してください。
 
