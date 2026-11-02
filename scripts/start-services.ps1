@@ -127,6 +127,12 @@ if ($DryRun) {
     Write-DryRunLine "docker $($composeArguments -join ' ') を実行します"
     if (Test-TcpPort -Port $cfg.Ports.Redis -TimeoutMs $cfg.ConnectTimeoutMs) {
         $RunningPorts.Add($cfg.Ports.Redis)
+    } else {
+        # WHY: 除外レンジのポートは本番の start の compose up で必ず赤くなる。VOICEVOX や C2 と同じく予告する。
+        $redisNote = @(Get-ExcludedPortNote -Port $cfg.Ports.Redis)
+        if ($redisNote.Count -gt 0) {
+            Add-Failure -List $failures -Name "Redis" -Reason "起動しても bind できません" -Detail $redisNote
+        }
     }
 } else {
     $composeExitCode = Invoke-DockerStreaming -ArgumentList $composeArguments -WorkingDirectory $cfg.WsDir

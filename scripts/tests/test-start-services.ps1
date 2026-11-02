@@ -273,6 +273,29 @@ Invoke-TestCase "dry-run-irodori-is-opt-in" {
     Assert-Match $with.Text '\[dry-run\] irodori-TTS の窓'
 }
 
+Invoke-TestCase "dry-run-redis-port-in-excluded-range-is-listed" {
+    # 本番の start は compose up で赤くなる。-DryRun も VOICEVOX や C2 と同じく、問題なしと言わない。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture -SkipRedis
+    $port = $fixture.Ports.Redis
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -NetshText "      $port       $port`n" -Arguments @("-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] Redis: 起動しても bind できません'
+    Assert-Match $run.Text "excludedportrange: $port\s+$port"
+    Assert-Match $run.Text '判定: 問題があります'
+    Assert-NoDockerChange -Run $run
+}
+
+Invoke-TestCase "dry-run-redis-running-does-not-read-the-excluded-range" {
+    # 動いているなら bind できている。除外レンジを見るのは閉じているときだけ。
+    $fixture = New-StartFixture
+    Start-HealthyServices -Fixture $fixture
+    $port = $fixture.Ports.Redis
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -NetshText "      $port       $port`n" -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-NotMatch $run.Text '\[FAIL\] Redis'
+}
+
 Invoke-TestCase "docker-down-exits-1-and-lists-docker-and-redis" {
     $fixture = New-StartFixture
     $rules = @(@{ match = "^info"; exit = 1; stderr = "Cannot connect to the Docker daemon" })
