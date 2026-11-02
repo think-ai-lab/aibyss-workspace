@@ -1069,6 +1069,27 @@ Invoke-TestCase "window-pattern-is-not-written-in-the-script" {
     Assert-NotMatch (Get-Content -LiteralPath (Join-Path $script:ScriptsDir "stop-services.ps1") -Raw -Encoding UTF8) 'c2\|v2\|irodori'
 }
 
+Invoke-TestCase "overrides-reach-the-config" {
+    # 差し替えが届かないのに差し替えた項目として数えると、足りない項目の確認を通ったまま、既定の形の実の窓やサービスへ届く。
+    # 写しの既定は一致しない値へ書き換えてあるので、stop 全体のテストでは気づけない。
+    $sandbox = New-TestSandbox
+    $overridesPath = Join-Path $sandbox "overrides.json"
+    @{
+        repo_root               = $sandbox
+        window_title_pattern    = "^aibyss-test-window$"
+        service_process_pattern = "aibyss-test-service"
+        service_process_names   = @("aibyss-test-service.exe")
+        l2_process_pattern      = "aibyss-test-l2"
+        l2_process_names        = @("aibyss-test-l2.exe")
+    } | ConvertTo-Json | Set-Content -LiteralPath $overridesPath -Encoding UTF8
+    $config = Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $overridesPath
+    Assert-Equal "^aibyss-test-window$" $config.WindowTitlePattern
+    Assert-Equal "aibyss-test-service" $config.ServiceProcessPattern
+    Assert-Equal "aibyss-test-service.exe" ($config.ServiceProcessNames -join ",")
+    Assert-Equal "aibyss-test-l2" $config.L2ProcessPattern
+    Assert-Equal "aibyss-test-l2.exe" ($config.L2ProcessNames -join ",")
+}
+
 Invoke-TestCase "missing-overrides-are-named" {
     $complete = New-StopFixture
     Assert-Equal 0 @(Get-MissingStopOverride -Config (Get-SuiteConfig -ScriptsDir $script:ScriptsDir -OverridesPath $complete.OverridesPath)).Count
