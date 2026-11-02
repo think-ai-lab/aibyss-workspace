@@ -140,7 +140,9 @@ Invoke-TestCase "scripts-run-in-pwsh-only" {
 Invoke-TestCase "scripts-that-need-empty-environment-values-require-7-5" {
     # 7.4 以前の .NET では空文字の環境変数を作れず、スモークは前提を通ったあとで止まる。check-all と run-all は
     # そのスモークのテストを流すので同じ。入口の #Requires で分かるようにする。
-    foreach ($relative in @("smoke-real-e2e.ps1", "smoke-grounded-e2e.ps1", "check-all.ps1", "tests/run-all.ps1")) {
+    # L2, C2, V2 の run スクリプトも同じ理由で 7.5 を求めるので、start, stop, status と aibyss も揃える。
+    # 揃えないと、start は窓を開いてから窓の中で落ち、上限まで待って「応答なし」としか言えない。
+    foreach ($relative in @("aibyss.ps1", "start-services.ps1", "stop-services.ps1", "status.ps1", "smoke-real-e2e.ps1", "smoke-grounded-e2e.ps1", "check-all.ps1", "tests/run-all.ps1")) {
         $required = (Read-ScriptAst -Path (Join-Path $script:ScriptsDir $relative)).Ast.ScriptRequirements.RequiredPSVersion
         Assert-Equal ([version]"7.5") $required $relative
     }
