@@ -86,9 +86,15 @@ function Start-ServiceWindow {
 
 # ─── 0. 前提 (ポートの設定 / pwsh / docker) ───────────────────
 
-# WHY: 読めないポートを既定へ読み替えると、そのポートの別のサービスを取り違える。何かを動かす前に止める。
+# WHY: そのモードのポートが読めないまま既定へ読み替えると、そのポートの別のサービスを取り違える。何かを動かす前に止める。
+#      使わないモードの値では止めない。dev の書き損じで、配信の直前に本番を起動できなくなるのは、正常なのに止める赤。
+$ModePortKeys = if ($Mode -eq "dev") { @("C2Dev", "V2Dev") } else { @("C2Prod", "V2Prod") }
 foreach ($problem in $cfg.PortProblems) {
-    Add-Failure -List $failures -Name $problem.Service -Reason $problem.Reason
+    if ($problem.Key -in $ModePortKeys) {
+        Add-Failure -List $failures -Name $problem.Service -Reason $problem.Reason
+    } else {
+        Write-Host "  $($problem.Service): $($problem.Reason)。このモードでは使わないので続けます" -ForegroundColor Yellow
+    }
 }
 if ($failures.Count -gt 0) {
     Exit-WithFailureReport
@@ -213,8 +219,16 @@ Write-Host "[確認] 認証のないサービスが LAN へ出ていないか...
 $GuardedPorts = @{}
 $GuardedPorts[$cfg.Ports.Redis] = "Redis"
 $GuardedPorts[$cfg.Ports.Voicevox] = "VOICEVOX"
-$GuardedPorts[$cfg.Ports.C2Dev] = "C2 (dev)"
-$GuardedPorts[$cfg.Ports.C2Prod] = "C2 (prod)"
+# WHY: 使わないモードの C2 のポートは読めないまま $null で届くことがある（$null はハッシュのキーにできない）。
+#      どのポートを確かめればよいか分からないので、確かめていないことを黄色で言う。
+foreach ($c2Guard in @(@{ Key = "C2Dev"; Name = "C2 (dev)" }, @{ Key = "C2Prod"; Name = "C2 (prod)" })) {
+    $c2GuardPort = $cfg.Ports[$c2Guard.Key]
+    if ($null -eq $c2GuardPort) {
+        Write-Host "  $($c2Guard.Name): ポートを読めないので、LAN へ出ていないかの確認を省きました" -ForegroundColor Yellow
+        continue
+    }
+    $GuardedPorts[$c2GuardPort] = $c2Guard.Name
+}
 # WHY: V2_HUD_HOST に LAN のアドレスを書くのは、LAN へ出すと決めたとき。そのときは Firewall で相手を絞る運用で、
 #      ここでは失敗にしない。それ以外で LAN から繋がるのは、意図しない露出なので失敗にする。
 if ($V2Endpoint.IsLan) {

@@ -522,6 +522,58 @@ Invoke-TestCase "unreadable-port-is-listed-before-anything-starts" {
     Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "docker へ進まない"
 }
 
+Invoke-TestCase "prod-keeps-going-with-an-unreadable-v2-port-of-dev" {
+    # prod は .env.dev を読まない。dev の書き損じで、配信の直前に本番の起動を止めない。
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-nautilus-v2") ".env.dev") -Value "V2_HUD_PORT=oops" -Encoding UTF8
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    # -DryRun で流す（読み取りが壊れると、窓を開く手順まで進むため）。
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'V2: V2_HUD_PORT の値 ''oops'' をポート番号として読めません \(dev の設定.*このモードでは使わないので続けます'
+    Assert-NotMatch $run.Text '\[FAIL\]'
+    Assert-Match $run.Text '判定: 問題なし'
+    # V2 の確認は、そのモードのポートだけを見るので省かない。
+    Assert-NotMatch $run.Text '確認を省きました'
+    Assert-Match $run.Text "loopback のみを確認 \(port .*$($fixture.Ports.V2)"
+}
+
+Invoke-TestCase "prod-keeps-going-with-an-unreadable-c2-port-of-dev" {
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-coral-chronicle") ".env.dev") -Value "C2_API_PORT=oops" -Encoding UTF8
+    Start-HealthyServices -Fixture $fixture -C2Port $fixture.Ports.C2Prod -Stream "aibyss:events"
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'C2: C2_API_PORT の値 ''oops'' をポート番号として読めません \(dev の設定.*このモードでは使わないので続けます'
+    # どのポートを確かめればよいか分からない。確かめていないことを言わないと、緑を信じてしまう。
+    Assert-Match $run.Text 'C2 \(dev\): ポートを読めないので、LAN へ出ていないかの確認を省きました'
+    Assert-NotMatch $run.Text '\[FAIL\]'
+    Assert-Match $run.Text '判定: 問題なし'
+    Assert-Match $run.Text "loopback のみを確認 \(port .*$($fixture.Ports.C2Prod)"
+}
+
+Invoke-TestCase "dev-keeps-going-with-an-unreadable-c2-port-of-prod" {
+    # .env の値は dev で上書きされるので、dev の C2 は読める。読めないのは prod の分だけ。
+    $fixture = New-StartFixture -PortsInEnvFiles
+    $c2Dir = Join-Path $fixture.RepoRoot "aibyss-coral-chronicle"
+    Add-Content -LiteralPath (Join-Path $c2Dir ".env") -Value "C2_API_PORT=oops" -Encoding UTF8
+    Start-HealthyServices -Fixture $fixture
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-DryRun")
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Match $run.Text 'C2: C2_API_PORT の値 ''oops'' をポート番号として読めません \(prod の設定.*このモードでは使わないので続けます'
+    Assert-Match $run.Text 'C2 \(prod\): ポートを読めないので、LAN へ出ていないかの確認を省きました'
+    Assert-NotMatch $run.Text '\[FAIL\]'
+}
+
+Invoke-TestCase "unreadable-port-of-the-mode-still-stops-c2-in-prod" {
+    $fixture = New-StartFixture -PortsInEnvFiles
+    Add-Content -LiteralPath (Join-Path (Join-Path $fixture.RepoRoot "aibyss-coral-chronicle") ".env") -Value "C2_API_PORT=oops" -Encoding UTF8
+    $run = Invoke-StartServices -Fixture $fixture -DockerRules (Get-HealthyDockerRule -Fixture $fixture) -Arguments @("-Mode", "prod", "-DryRun")
+    Assert-Equal 1 $run.ExitCode $run.Text
+    Assert-Match $run.Text '\[FAIL\] C2: C2_API_PORT の値 ''oops'' をポート番号として読めません \(prod の設定'
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $run.Scenario).Count "docker へ進まない"
+}
+
 Invoke-TestCase "voicevox-version-mismatch-is-listed" {
     $fixture = New-StartFixture
     Start-HealthyServices -Fixture $fixture -SkipVoicevox
