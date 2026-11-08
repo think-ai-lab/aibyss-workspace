@@ -148,6 +148,17 @@ Invoke-TestCase "scripts-that-need-empty-environment-values-require-7-5" {
     }
 }
 
+Invoke-TestCase "help-comment-is-not-glued-to-requires" {
+    # #Requires の次の行がヘルプのコメント（<#）だと、Get-Help がヘルプを見つけられず構文の行しか出さない。
+    # 間に空行を置く。スクリプトの使い方を Get-Help で読めなくなるので、ps1 すべてで確かめる。
+    foreach ($file in $script:AllPs1) {
+        $lines = @(Get-Content -LiteralPath $file.FullName -TotalCount 2)
+        if ($lines.Count -ge 2 -and $lines[0] -match '^#Requires\b') {
+            Assert-True ($lines[1] -notmatch '^\s*<#') "$($file.Name): #Requires の直後の行がヘルプのコメントです。空行を置いてください"
+        }
+    }
+}
+
 Invoke-TestCase "bats-are-ascii-crlf-and-relative" {
     foreach ($bat in $script:Bats) {
         Assert-AsciiCrlf -Path $bat.FullName
