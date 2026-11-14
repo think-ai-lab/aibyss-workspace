@@ -194,6 +194,37 @@ Invoke-TestCase "known-failures-file-is-valid-and-has-the-v2-type-errors" {
     Assert-Equal 0 @($known["l2"]).Count
 }
 
+Invoke-TestCase "redis-test-is-kept-apart-from-the-real-redis" {
+    # 統合テストは CLIENT KILL や XGROUP DESTROY を流す。本番の redis と取り違えないよう、別のポート、loopback、
+    # tmpfs、profile 付きにしてある。check-all の宛先もそのポートを指す。
+    $compose = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $script:ScriptsDir) "docker-compose.yml") -Raw -Encoding UTF8
+    $testBlock = [regex]::Match($compose, '(?ms)^  redis-test:\r?\n(.*?)(?=^  \S|^\S|\z)').Groups[1].Value
+    Assert-True $testBlock "redis-test が見つかりません"
+    Assert-Match $testBlock 'profiles:\s*\["test"\]'
+    Assert-Match $testBlock '"127\.0\.0\.1:16379:6379"'
+    Assert-Match $testBlock '(?m)^\s+tmpfs:\s*\r?\n\s+-\s+/data\s*$'
+    Assert-Match $testBlock '--appendonly no'
+    Assert-NotMatch $testBlock '(?m)^\s+volumes:'
+    Assert-NotMatch $testBlock '(?m)^\s+restart:'
+
+    # 本番の redis は profile なしで、今までどおり loopback の 6379 と volume。
+    $realBlock = [regex]::Match($compose, '(?ms)^  redis:\r?\n(.*?)(?=^  \S|^\S|\z)').Groups[1].Value
+    Assert-True $realBlock "redis が見つかりません"
+    Assert-Match $realBlock '"127\.0\.0\.1:6379:6379"'
+    Assert-Match $realBlock 'redis_data:/data'
+    Assert-NotMatch $realBlock 'profiles:'
+
+    $checkAll = Get-Content -LiteralPath (Join-Path $script:ScriptsDir "check-all.ps1") -Raw -Encoding UTF8
+    Assert-Match $checkAll '"redis://127\.0\.0\.1:16379/0"'
+    # compose の呼び出しは、名前を挙げた redis-test だけに向ける。止める操作を混ぜると本番の redis まで止まる。
+    $composeCalls = @([regex]::Matches($checkAll, '(?s)@\(\s*"compose".*?\)') | ForEach-Object { $_.Value })
+    Assert-True ($composeCalls.Count -ge 2) "compose の呼び出しが見つかりません"
+    foreach ($call in $composeCalls) {
+        Assert-Match $call '"redis-test"\s*$|"redis-test"\s*\)' $call
+        Assert-NotMatch $call '"(down|stop)"' $call
+    }
+}
+
 Invoke-TestCase "documents-do-not-open-c2-to-the-lan" {
     # C2 の API は認証がない。手順書のとおりに --host 0.0.0.0 で起動すると、発話の読み取りと正史への書き込みが
     # LAN へ出る。aibyss start はこの状態を赤くするので、文書と点検も食い違う。

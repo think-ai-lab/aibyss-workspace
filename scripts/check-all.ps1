@@ -12,6 +12,11 @@
       V2     : node -v の確認（package.json の engines）/ pnpm typecheck / pnpm test
       WS     : scripts/tests/run-all.ps1（pwsh のテスト）
 
+    C2 か V2 を流すときは、統合テスト用に compose の redis-test（127.0.0.1:16379、tmpfs）を起動し、
+    REDIS_TEST_URL と AIBYSS_REQUIRE_REDIS_TEST=1 を子へ渡す。終わったら redis-test だけを止めて消す。
+    本番の redis（6379）には触らない。Docker がなく起動できなければ ws::redis-test::not-run を失敗に数える
+    （統合テストが黙って skip されたまま緑になるのを防ぐ）。
+
     判定:
       - 結果は junit と json のファイルで読む。標準出力の文言は見ない
         （tsc には結果ファイルがないので、固定の書式の行だけを読む）
@@ -69,7 +74,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-foreach ($lib in @("native", "check-results")) {
+foreach ($lib in @("native", "check-results", "docker")) {
     . (Join-Path $PSScriptRoot "lib/$lib.ps1")
 }
 
@@ -120,7 +125,15 @@ $ChildEnvironment = @{
     PYTEST_ADDOPTS         = $null
     PYTEST_PLUGINS         = $null
     NODE_OPTIONS           = $null
+    # WHY: 統合テストの宛先は、redis-test を起動できたときだけ Start-RedisTest が入れる。親に残った値は渡さない。
+    #      別の Redis を指したまま流すと、テストの CLIENT KILL がその Redis の接続を切る。
+    REDIS_TEST_URL            = $null
+    AIBYSS_REQUIRE_REDIS_TEST = $null
 }
+
+# 統合テストの宛先。docker-compose.yml の redis-test と同じポート。
+# WHY: テストは CLIENT KILL や XGROUP DESTROY を流すので、本番の Redis と取り違えない別のポートにしてある。
+$RedisTestUrl = "redis://127.0.0.1:16379/0"
 # WHY: run スクリプトは .env をプロセスの環境へ読み込むので、同じシェルで流すと C2, V2, L2 の設定が残り、正常なテストが
 #      赤くなる（C2_EMBEDDING_MODEL, L2_C2_URL など）。名前は機能の追加で増えるので、列挙せず親の環境を走査して外す。
 #      L2 のテストは自分の conftest でも L2_ を外すので、ここで外しても必要なものは失わない。
@@ -451,6 +464,62 @@ function Invoke-WsTestStep {
     Add-StepResult -Repo "ws" -Tool "pwsh" -FailureIds $ids.ToArray() -TestCount $parsed.TestCount
 }
 
+function Start-RedisTest {
+    <#
+    .SYNOPSIS
+        C2 と V2 の統合テストのため、compose の redis-test を起動する。
+
+    .DESCRIPTION
+        起動できたら、子プロセスへ REDIS_TEST_URL と AIBYSS_REQUIRE_REDIS_TEST=1 を渡す。
+        起動できなければ ws::redis-test::not-run を失敗として数える。
+        WHY: Docker がないと統合テストは skip になり、Redis の再接続や PEL の回収を確かめないまま緑になる。
+
+    .OUTPUTS
+        bool（compose up まで進んだか。片付けが要るかの判定に使う）
+    #>
+    Write-Host "[ws] docker compose --profile test up -d --wait redis-test" -ForegroundColor Cyan
+    $docker = Test-DockerDaemon
+    if (-not $docker.Ok) {
+        Write-Host "      $($docker.Reason)。C2 と V2 の統合テストは流れません" -ForegroundColor Yellow
+        Add-StepResult -Repo "ws" -Tool "redis-test" -FailureIds @("ws::redis-test::not-run")
+        return $false
+    }
+
+    # WHY: 名前を挙げたものだけを起動する。profile を付けた redis-test は、名前を挙げないと起動しない。
+    $result = Invoke-NativeCapture -FilePath "docker" -WorkingDirectory $WsDir -TimeoutSec 120 -ArgumentList @(
+        "compose", "--profile", "test", "up", "-d", "--wait", "--wait-timeout", "60", "redis-test"
+    )
+    "$($result.StdOut)`n$($result.StdErr)" | Set-Content -LiteralPath (Join-Path $ReportDir "ws-redis-test.log") -Encoding UTF8
+    if (-not $result.Started -or $result.TimedOut -or $result.ExitCode -ne 0) {
+        Write-Host "      redis-test を起動できません (ws-redis-test.log)。C2 と V2 の統合テストは流れません" -ForegroundColor Yellow
+        Add-StepResult -Repo "ws" -Tool "redis-test" -FailureIds @("ws::redis-test::not-run")
+        return $true
+    }
+
+    $ChildEnvironment["REDIS_TEST_URL"] = $RedisTestUrl
+    $ChildEnvironment["AIBYSS_REQUIRE_REDIS_TEST"] = "1"
+    Add-StepResult -Repo "ws" -Tool "redis-test"
+    return $true
+}
+
+function Stop-RedisTest {
+    <#
+    .SYNOPSIS
+        redis-test を止めて消す。
+
+    .DESCRIPTION
+        名前を挙げた redis-test だけを止めて消す（rm -sf）。同じ compose の本番の redis には触らない。
+        データは tmpfs にあるので、消せば残らない。消せなくても関門の判定は変えず、黄色で知らせる
+        （残っても loopback だけで待ち受け、次の回はテストが最初に中身を消す）。
+    #>
+    $result = Invoke-NativeCapture -FilePath "docker" -WorkingDirectory $WsDir -TimeoutSec 60 -ArgumentList @(
+        "compose", "--profile", "test", "rm", "-sf", "redis-test"
+    )
+    if (-not $result.Started -or $result.TimedOut -or $result.ExitCode -ne 0) {
+        Write-Host "[ws] redis-test を片付けられませんでした。docker compose --profile test rm -sf redis-test で消せます" -ForegroundColor Yellow
+    }
+}
+
 # ─── 流す ───────────────────────────────────────────────────────
 
 New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
@@ -462,22 +531,35 @@ try {
     exit 1
 }
 
-if ("l2" -in $Only) {
-    Invoke-PytestStep -Repo "l2" -Dir $L2Dir
-    Invoke-UvLockStep -Repo "l2" -Dir $L2Dir
-}
-if ("c2" -in $Only) {
-    # C2 は pytest が dev extra にあるので、--frozen だけでは流せない。
-    Invoke-PytestStep -Repo "c2" -Dir $C2Dir
-    Invoke-UvLockStep -Repo "c2" -Dir $C2Dir
-}
-if ("v2" -in $Only) {
-    Invoke-NodeVersionStep -Dir $V2Dir
-    Invoke-TypecheckStep -Dir $V2Dir
-    Invoke-VitestStep -Dir $V2Dir
-}
-if ("ws" -in $Only) {
-    Invoke-WsTestStep
+# WHY: 統合テストがあるのは C2 と V2 だけ。L2 と WS だけを流すときは Docker に触らない。
+$needsRedisTest = @($Only | Where-Object { $_ -in @("c2", "v2") }).Count -gt 0
+$redisTestTouched = $false
+try {
+    if ($needsRedisTest) {
+        $redisTestTouched = Start-RedisTest
+    }
+    if ("l2" -in $Only) {
+        Invoke-PytestStep -Repo "l2" -Dir $L2Dir
+        Invoke-UvLockStep -Repo "l2" -Dir $L2Dir
+    }
+    if ("c2" -in $Only) {
+        # C2 は pytest が dev extra にあるので、--frozen だけでは流せない。
+        Invoke-PytestStep -Repo "c2" -Dir $C2Dir
+        Invoke-UvLockStep -Repo "c2" -Dir $C2Dir
+    }
+    if ("v2" -in $Only) {
+        Invoke-NodeVersionStep -Dir $V2Dir
+        Invoke-TypecheckStep -Dir $V2Dir
+        Invoke-VitestStep -Dir $V2Dir
+    }
+    if ("ws" -in $Only) {
+        Invoke-WsTestStep
+    }
+} finally {
+    # WHY: 途中で止められても、起動しかけたものも含めて片付ける。
+    if ($redisTestTouched) {
+        Stop-RedisTest
+    }
 }
 
 # ─── 既知の失敗と比べる ─────────────────────────────────────────

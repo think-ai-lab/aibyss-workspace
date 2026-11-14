@@ -247,6 +247,12 @@ function New-CheckFixture {
     .PARAMETER UvLockExit
         uv lock --check の終了コード。
 
+    .PARAMETER DockerInfoExit
+        docker info の終了コード（0 以外は Docker が動いていない）。
+
+    .PARAMETER ComposeUpExit
+        redis-test の compose up の終了コード。
+
     .OUTPUTS
         PSCustomObject（Dir, RepoRoot, V2Dir, ReportDir, KnownPath, Scenario）
     #>
@@ -263,7 +269,9 @@ function New-CheckFixture {
         [int]$NodeExit = 0,
         [string]$Engines = ">=24",
         [hashtable]$Known = $null,
-        [int]$UvLockExit = 0
+        [int]$UvLockExit = 0,
+        [int]$DockerInfoExit = 0,
+        [int]$ComposeUpExit = 0
     )
 
     $sandbox = New-TestSandbox
@@ -302,18 +310,25 @@ function New-CheckFixture {
 
     $captureEnv = @(
         "PYTHON_DOTENV_DISABLED", "DOTENV_CONFIG_PATH", "REDIS_URL", "REDIS_STREAM_KEY", "LANGSMITH_TRACING", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
-        "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "L2_C2_URL", "L2_ENABLE_RAG", "AIBYSS_NOT_C2_NAME"
+        "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_OPTIONS", "C2_EMBEDDING_MODEL", "C2_DB_PATH", "V2_HUD_PORT", "V2_HUD_HOST", "L2_C2_URL", "L2_ENABLE_RAG", "AIBYSS_NOT_C2_NAME",
+        "REDIS_TEST_URL", "AIBYSS_REQUIRE_REDIS_TEST"
     )
     $scenario = New-FakeToolScenario -Directory $sandbox -CaptureEnv $captureEnv -Rules @{
-        uv   = @(
+        uv     = @(
             $l2Rule,
             @{ match = "pytest .*c2-pytest\.xml"; copy_from = $c2JunitPath; copy_to_arg = "--junitxml=(.+)" },
             @{ match = "^lock --check"; exit = $UvLockExit }
         )
-        node = @(@{ match = "^-v"; stdout = "$NodeVersion`n"; exit = $NodeExit })
-        pnpm = @(
+        node   = @(@{ match = "^-v"; stdout = "$NodeVersion`n"; exit = $NodeExit })
+        pnpm   = @(
             @{ match = "^typecheck --pretty false"; exit = $TscExit; stdout = $TscOutput },
             $vitestRule
+        )
+        # C2 か V2 を流すと、統合テスト用の redis-test を起動して最後に消す（本物の docker には触らない）。
+        docker = @(
+            @{ match = "^info"; stdout = "29.0.0`n"; exit = $DockerInfoExit },
+            @{ match = "^compose --profile test up "; exit = $ComposeUpExit },
+            @{ match = "^compose --profile test rm "; exit = 0 }
         )
     }
 
@@ -431,7 +446,8 @@ Invoke-TestCase "children-get-the-isolated-environment" {
     [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
         "-Only", "l2,v2", "-RepoRoot", $fixture.RepoRoot, "-KnownFailuresPath", $fixture.KnownPath, "-ReportDir", $fixture.ReportDir
     ))
-    $calls = @(Read-FakeToolCalls -Scenario $fixture.Scenario)
+    # WHY: docker は redis-test の起動と片付けに使うだけで、テストを流す子ではない（環境を絞る対象の外）。
+    $calls = @(Read-FakeToolCalls -Scenario $fixture.Scenario | Where-Object { $_.tool -ne "docker" })
     Assert-True ($calls.Count -ge 4)
     foreach ($call in $calls) {
         Assert-Equal "1" $call.env.PYTHON_DOTENV_DISABLED "$($call.tool) $($call.joined)"
@@ -447,6 +463,85 @@ Invoke-TestCase "children-get-the-isolated-environment" {
         }
         Assert-Equal "kept" $call.env.AIBYSS_NOT_C2_NAME "接頭辞が違う名前は外さない"
     }
+}
+
+Invoke-TestCase "redis-test-is-started-for-c2-and-v2-and-removed-after-the-tests" {
+    # 統合テストは実の Redis を使う。本番の redis には触らず、test の profile の redis-test だけを起動して消す。
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-Equal 0 $run.ExitCode $run.Text
+    $calls = @(Read-FakeToolCalls -Scenario $fixture.Scenario)
+    $docker = @($calls | Where-Object { $_.tool -eq "docker" })
+    $up = @($docker | Where-Object { $_.joined -match '^compose .*\bup\b' })
+    Assert-Equal 1 $up.Count
+    Assert-Match $up[0].joined '^compose --profile test up -d --wait .*\bredis-test$'
+    $rm = @($docker | Where-Object { $_.joined -match '^compose .*\brm\b' })
+    Assert-Equal 1 $rm.Count
+    Assert-Match $rm[0].joined '^compose --profile test rm -sf redis-test$'
+    # 名前を挙げずに止めると、同じ compose の本番の redis まで止まる。
+    foreach ($call in $docker) {
+        Assert-NotMatch $call.joined '\b(down|stop)\b' $call.joined
+    }
+    # 起動はテストの前、片付けはテストの後。
+    $tools = @($calls | ForEach-Object { $_.tool })
+    $firstTest = [array]::FindIndex([string[]]$tools, [Predicate[string]] { param($t) $t -in @("uv", "pnpm", "node") })
+    $lastTest = [array]::FindLastIndex([string[]]$tools, [Predicate[string]] { param($t) $t -in @("uv", "pnpm", "node") })
+    Assert-True ([array]::IndexOf($calls, $up[0]) -lt $firstTest) "起動がテストより後です"
+    Assert-True ([array]::IndexOf($calls, $rm[0]) -gt $lastTest) "片付けがテストより前です"
+}
+
+Invoke-TestCase "children-get-the-redis-test-url-only-when-it-started" {
+    # 親に残った宛先は渡さない。別の Redis を指したまま流すと、テストの FLUSHDB がその Redis を消す。
+    $fixture = New-CheckFixture
+    $environment = Get-FakeToolEnvironment -Scenario $fixture.Scenario -Extra @{ REDIS_TEST_URL = "redis://192.0.2.1:1/0"; AIBYSS_REQUIRE_REDIS_TEST = "0" }
+    [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
+        "-Only", "l2,c2,v2", "-RepoRoot", $fixture.RepoRoot, "-KnownFailuresPath", $fixture.KnownPath, "-ReportDir", $fixture.ReportDir
+    ))
+    $children = @(Read-FakeToolCalls -Scenario $fixture.Scenario | Where-Object { $_.tool -in @("uv", "pnpm") })
+    Assert-True ($children.Count -ge 4)
+    foreach ($call in $children) {
+        Assert-Equal "redis://127.0.0.1:16379/0" $call.env.REDIS_TEST_URL "$($call.tool) $($call.joined)"
+        Assert-Equal "1" $call.env.AIBYSS_REQUIRE_REDIS_TEST "$($call.tool) $($call.joined)"
+    }
+
+    $failed = New-CheckFixture -DockerInfoExit 1
+    $environment = Get-FakeToolEnvironment -Scenario $failed.Scenario -Extra @{ REDIS_TEST_URL = "redis://192.0.2.1:1/0"; AIBYSS_REQUIRE_REDIS_TEST = "1" }
+    [void](Invoke-ChildScript -ScriptPath $script:CheckAll -Environment $environment -Arguments @(
+        "-Only", "c2,v2", "-RepoRoot", $failed.RepoRoot, "-KnownFailuresPath", $failed.KnownPath, "-ReportDir", $failed.ReportDir
+    ))
+    $children = @(Read-FakeToolCalls -Scenario $failed.Scenario | Where-Object { $_.tool -in @("uv", "pnpm") })
+    Assert-True ($children.Count -ge 2)
+    foreach ($call in $children) {
+        Assert-Equal $null $call.env.REDIS_TEST_URL "$($call.tool) $($call.joined)"
+        Assert-Equal $null $call.env.AIBYSS_REQUIRE_REDIS_TEST "$($call.tool) $($call.joined)"
+    }
+}
+
+Invoke-TestCase "without-docker-the-integration-tests-are-a-failure" {
+    # Docker がないと統合テストは skip になる。黙って緑にしない。
+    $fixture = New-CheckFixture -DockerInfoExit 1
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-NewFailure -Run $run -Id "ws::redis-test::not-run"
+    Assert-Match $run.Text '統合テストは流れません'
+    # 起動していないので、片付けもしない。テストそのものは流す。
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "docker" | Where-Object { $_.joined -match '^compose' }).Count
+    Assert-True (@(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "uv").Count -ge 2)
+}
+
+Invoke-TestCase "failed-redis-test-start-is-a-failure-and-is-cleaned-up" {
+    # 起動しかけたコンテナを残さない。
+    $fixture = New-CheckFixture -ComposeUpExit 1
+    $run = Invoke-CheckAll -Fixture $fixture
+    Assert-NewFailure -Run $run -Id "ws::redis-test::not-run"
+    Assert-Equal 1 @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "docker" | Where-Object { $_.joined -match '^compose --profile test rm -sf redis-test$' }).Count
+}
+
+Invoke-TestCase "l2-only-run-does-not-touch-docker" {
+    # 統合テストがあるのは C2 と V2 だけ。
+    $fixture = New-CheckFixture
+    $run = Invoke-CheckAll -Fixture $fixture -Only "l2"
+    Assert-Equal 0 $run.ExitCode $run.Text
+    Assert-Equal 0 @(Read-FakeToolCalls -Scenario $fixture.Scenario -Tool "docker").Count
 }
 
 Invoke-TestCase "parent-shell-environment-is-unchanged" {
