@@ -72,7 +72,7 @@ flowchart LR
 | [`docs/handoff/`](docs/handoff/) | **引き継ぎメモ**（スプリント間の設計判断・背景情報） |
 | [`specs/event-envelope-0.1.schema.json`](specs/event-envelope-0.1.schema.json) | 全サービス共通の Event Envelope スキーマ |
 | [`specs/examples/`](specs/examples/) | イベント type ごとの JSON サンプル |
-| [`scripts/`](scripts/) | **起動・状態確認・点検のコマンド**（`aibyss.ps1`, `check-all.ps1`, スモークテスト。判定の部品は `lib/`、そのテストは `tests/`） |
+| [`scripts/`](scripts/) | **起動・状態確認・点検のコマンド**（`aibyss.ps1`, `check-all.ps1`, スモークテスト、Redis の再起動のドリル。判定の部品は `lib/`、そのテストは `tests/`） |
 
 ---
 
@@ -272,6 +272,38 @@ V2 の接続先は、`-V2Url` を省略すると `V2_HUD_HOST` と `V2_HUD_PORT`
 | 2 | 本番への実行を拒否（`-AllowProd` なし、または C2 とストリームの食い違い） |
 
 スモークの間だけ環境を変え、終わると元へ戻します。同じシェルで続けて `run_loop` を流しても `L2_USE_REAL_*` は残りません。実際の OBS へも接続しません（`L2_OBS_WS_URL` を空文字にします）。LangSmith は止め、継承した LLM の接続先は外します。
+
+### Redis を再起動しても追いつくかを確かめる — `drill-redis-restart.ps1`
+
+```powershell
+.\scripts\drill-redis-restart.ps1 -DryRun   # 前提だけを確かめる（Redis には PING と XPENDING だけ）
+.\scripts\drill-redis-restart.ps1           # ドリルを流す（Redis を本当に再起動する）
+```
+
+dev のストリーム（`aibyss:events-dev`）へ試験の event（`utterance.final` / `llm.final` / `tts.done` の組）を 250 ms おきに XADD し、途中で `docker compose restart redis` をします。C2 と V2 が再起動なしでつなぎ直し、取りこぼしなく追いつくかを確かめます。Docker の再起動や Redis の更新で、歴史書と HUD が黙って止まらないことの確認です。
+
+判定は次の 4 つで、すべて成り立てば `exit 0` です。再起動の最中の XADD の失敗は数えるだけで、失敗にしません（L2 も同じく諦めて先へ進むため）。
+
+- XADD に成功した event が、すべて C2 の `/timeline` にある（`stream_idx` は XADD の順で、0 からの連番）
+- `tts.done` ごとに `hud.caption` がある（同じ `tts.done` の字幕の重複は `[WARN]` で知らせるだけ。V2 がつなぎ直した後に作り直すことがあるため）
+- C2 と V2 の group（`cg-c2-dev` と `cg-v2`）の XPENDING が 0
+- V2 の PID が変わらない（Redis の障害で V2 が終了していない）
+
+あわせて、XADD の向き先の Redis の `run_id` が再起動の前後で変わったこと（本当に再起動されたこと）を確かめます。変わっていなければ、ほかが通っても FAIL です（`-RedisPort` が別の Redis を指していると、再起動しても C2 と V2 は何も経験しないため）。
+
+前提が揃っていなければ、何も流さずに `exit 1` で止まります。C2 (dev) と V2 は、Redis の障害から自力で戻る版で起動し直しておき（`aibyss stop` の後に `aibyss-start-dev.bat`）、どちらも `/health` が 200 でこのストリームを読んでいること、2 つの group の XPENDING がドリルの前に 0 であることが要ります。L2 は止めておきます。
+
+- **Redis を本当に再起動します。** 数秒、Redis を使うものはすべて切れます。Redis は本番と共用なので、本番の C2（`-ProdC2Url`、既定 port 8100）へ TCP で繋がるときは、何にも触れずに `exit 2` で止まります（配信中に流すと、本番の正史に穴が開くため）
+- 試験の event は dev のストリームと `c2-dev.db` に残ります（`stream_id` は `drill-<日時>`、`source` は `drill`）
+- 本番のストリーム（`aibyss:events`）と本番の C2（port 8100）には流しません（`exit 2`）。Redis は loopback の IP だけを指せます
+- Redis へ送るのは `PING`、`INFO server`（`run_id` だけを読む）、dev のストリームへの `XADD`、`XPENDING` の要約（件数だけ）だけです。ストリームの中身（実発話）は読みません
+- 失敗や中断（Ctrl+C）で抜けたときは、Redis が応答するかを確かめ、止まっていれば `docker compose up -d redis` で戻すよう表示します（自分では戻しません）
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | PASS |
+| 1 | FAIL（前提が揃っていない、再起動に失敗した、再起動されていない、判定の失敗） |
+| 2 | 本番への実行を拒否（本番のストリームや本番の C2 を指している、本番の C2 が動いている） |
 
 ### 全リポのテスト — `check-all.ps1`
 

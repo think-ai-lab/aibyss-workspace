@@ -114,6 +114,21 @@ Invoke-TestCase "stop-reads-the-port-listing-only-to-find-the-owner" {
     }
 }
 
+Invoke-TestCase "drill-reads-the-port-listing-only-to-find-the-owner" {
+    # ドリルも同じ。V2 の生死は /health で見て、一覧は「V2 が起動し直されていないか」を PID で比べるためだけに読む。
+    $ast = (Read-ScriptAst -Path (Join-Path $script:ScriptsDir "drill-redis-restart.ps1")).Ast
+    $listings = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in @("Get-NetTCPConnection", "netstat") }, $true))
+    Assert-True ($listings.Count -ge 1) "持ち主を探す処理が見つかりません"
+    foreach ($listing in $listings) {
+        $parent = $listing.Parent
+        while ($parent -and $parent -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            $parent = $parent.Parent
+        }
+        Assert-Equal "Find-PortOwner" $parent.Name $listing.Extent.Text
+        Assert-NotMatch $listing.Extent.Text '-State\b'
+    }
+}
+
 Invoke-TestCase "tests-do-not-hand-real-ports-to-child-scripts" {
     # 実のポートを渡すと、拒否するはずのコードが退行したときに、テストが実サービスへ接続してしまう。
     $files = @(Get-ChildItem -LiteralPath $script:TestsDir -File -Filter "test-*.ps1")
