@@ -485,6 +485,9 @@ function Start-RedisTest {
         return $false
     }
 
+    # WHY: compose up の最中に Ctrl+C などで止められても finally が片付けるよう、呼ぶ前に印を立てる
+    #      （止められると、呼び出し側の戻り値の代入まで届かない）。Docker がないときは up まで進まないので立てない。
+    $script:redisTestTouched = $true
     # WHY: 名前を挙げたものだけを起動する。profile を付けた redis-test は、名前を挙げないと起動しない。
     $result = Invoke-NativeCapture -FilePath "docker" -WorkingDirectory $WsDir -TimeoutSec 120 -ArgumentList @(
         "compose", "--profile", "test", "up", "-d", "--wait", "--wait-timeout", "60", "redis-test"
