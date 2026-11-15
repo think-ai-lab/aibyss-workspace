@@ -2,19 +2,6 @@
   "_comment": "check-all.ps1 が許容する既知の失敗。ID は reports/check-all/report.json の failures からそのまま写す。直したら必ず消す（残っていると check-all は失敗する）。",
   "l2": [],
   "c2": [],
-  "v2": [
-    {
-      "id": "v2::typecheck::src/events.ts::TS2352#1",
-      "why": "buildHudCaption の payload を as TtsDonePayload で読む箇所。依存とは無関係の既存の型エラー"
-    },
-    {
-      "id": "v2::typecheck::src/events.ts::TS2352#2",
-      "why": "buildHudCaptionFromBubble の payload を as BubbleUpdatePayload で読む箇所。依存とは無関係の既存の型エラー"
-    },
-    {
-      "id": "v2::typecheck::src/schema.ts::TS2769#1",
-      "why": "ajv.compile へ unknown のままスキーマを渡している箇所。依存とは無関係の既存の型エラー"
-    }
-  ],
+  "v2": [],
   "ws": []
 }
