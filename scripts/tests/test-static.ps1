@@ -197,14 +197,15 @@ Invoke-TestCase "test-cmds-are-ascii-crlf" {
     }
 }
 
-Invoke-TestCase "known-failures-file-is-valid-and-has-the-v2-type-errors" {
+Invoke-TestCase "known-failures-file-is-valid-and-the-fixed-v2-type-errors-are-gone" {
     $known = Read-KnownFailureId -Path (Join-Path $script:ScriptsDir "known-failures.json")
+    # V2 の型エラー 3 件は直した。一覧に残っていると、check-all は「解消済みが残っている」で失敗する。
     foreach ($id in @(
         "v2::typecheck::src/events.ts::TS2352#1",
         "v2::typecheck::src/events.ts::TS2352#2",
         "v2::typecheck::src/schema.ts::TS2769#1"
     )) {
-        Assert-True ($id -in @($known["v2"])) $id
+        Assert-True ($id -notin @($known["v2"])) $id
     }
     Assert-Equal 0 @($known["l2"]).Count
 }
