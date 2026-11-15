@@ -1,0 +1,7 @@
+{
+  "_comment": "check-all.ps1 が許容する既知の失敗。ID は reports/check-all/report.json の failures からそのまま写す。直したら必ず消す（残っていると check-all は失敗する）。",
+  "l2": [],
+  "c2": [],
+  "v2": [],
+  "ws": []
+}

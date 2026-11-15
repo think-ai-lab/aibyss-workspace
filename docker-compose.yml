@@ -3,7 +3,7 @@
 #
 # 起動:  docker compose up -d
 # 停止:  docker compose down          （データは redis_data volume に保持）
-# 消去:  docker compose down -v       （volume ごと削除 ―― 開発データが消える点に注意）
+# 消去:  docker compose down -v       （volume ごと削除 ―― redis_data の全データ（本番のストリームと group を含む）が消える）
 
 services:
   redis:
@@ -27,6 +27,32 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # テスト専用の Redis。check-all が C2 と V2 の統合テスト（再接続、PEL の回収など）のために起動し、最後に消す。
+  # 本番の redis とは別のコンテナで、データはメモリ（tmpfs）にだけ置く。
+  # profile を付けているので、`docker compose up -d redis` や `aibyss start` では起動しない。
+  #   起動:   docker compose --profile test up -d --wait redis-test
+  #   片付け: docker compose --profile test rm -sf redis-test
+  #   （全体を止める操作は本番の redis まで止めるので、片付けには使わない）
+  redis-test:
+    image: redis:7.4.12-alpine
+    profiles: ["test"]
+    ports:
+      # テストは CLIENT KILL や XGROUP DESTROY を流すので、本番の 6379 と取り違えない別のポートにする。
+      # 認証なしなので、本番と同じく loopback だけで待ち受ける。
+      - "127.0.0.1:16379:6379"
+    # 永続化しない。テストの残りを次の回へ持ち越さず、本番の volume にも触れない。
+    command: >
+      redis-server
+      --appendonly no
+      --save ""
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
 
 # ─────────────────────────────────────────────────────────────────
 # 将来追加予定 (docker-compose.override.yml または Step N で追加)

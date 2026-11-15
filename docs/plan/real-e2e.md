@@ -72,7 +72,7 @@ docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
 cd aibyss-coral-chronicle
 cp .env.example .env           # 初回のみ
 uv sync
-uv run uvicorn coral_chronicle.main:app --host 0.0.0.0 --port 8100
+uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
 ```
 
 成功ログ: `Consumer Group 'cg-c2' を確認/作成しました`  
@@ -288,11 +288,13 @@ cd aibyss-workspace
 .\scripts\smoke-real-e2e.ps1
 ```
 
-スクリプトは以下を確認する:
-1. Redis / C2 / V2 の稼働確認
-2. L2 エミッタ実行（audio-file path）
-3. C2 timeline で 3〜4 件確認
-4. 結果を PASS / FAIL で出力
+スクリプトは以下を確認する（既定の向き先は dev。本番は `-AllowProd` がないと拒否する）:
+1. C2 / V2 の `/health` を確認（V2 が動いていなければ `hud.caption` の判定を外す）
+2. L2 エミッタ実行（dummy はテキスト、`-Mode real` は audio-file path）
+3. C2 timeline で判定: `utterance.final`, `llm.final`, `tts.done` が各 1 件、V2 起動時は `links` に `tts.done` を持つ `hud.caption` が 1 件、`stream_idx` が 0 からの連番（全体の件数は見ない）
+4. 結果を PASS / FAIL で出力し、終了コードで返す（0 / 1、本番の拒否は 2）
+
+使い方の全体は [README](../../README.md#1-往復を確かめる--スモークテスト) を参照。
 
 ---
 
