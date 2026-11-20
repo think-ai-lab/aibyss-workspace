@@ -54,7 +54,9 @@ flowchart LR
 | `bubble.update` | lab-lounge | V2 | OBS 吹き出し（speech_status / speech_content / raisehand） |
 | `character.status.update` | lab-lounge | V2 | キャラ内部状態（7 状態）→ `/status` dashboard |
 | `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
+| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`count: 0` は回復）→ V2 が `/status` の赤い帯に出す。C2 は保存 |
 | `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成） |
+| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`） | `system.degraded` を種類ごとにまとめた一覧。WebSocket だけで流れ、Redis には流れない |
 
 > `stream_idx` は C2 が採番する専権フィールドで、Envelope には含めない（G-1）。
 
