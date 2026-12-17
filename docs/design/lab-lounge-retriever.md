@@ -276,7 +276,7 @@ def _retrieval_node(state: PipelineGraphState) -> dict:
     if os.environ.get("L2_USE_C2_RETRIEVER", "false").lower() == "true":
         c2_url = os.environ.get("L2_C2_URL", "http://localhost:8100")
         c2_top_k = int(os.environ.get("L2_C2_RETRIEVER_TOP_K", "3"))
-        c2_budget_s = float(os.environ.get("L2_C2_RETRIEVER_BUDGET_MS", "600")) / 1000
+        c2_budget_s = float(os.environ.get("L2_C2_RETRIEVER_BUDGET_MS", "800")) / 1000
         retriever = CompositeRetriever([
             LocalRetriever(state["kb_path"]),
             C2Retriever(c2_url, top_k=c2_top_k, timeout_s=c2_budget_s),
@@ -305,7 +305,7 @@ def _retrieval_node(state: PipelineGraphState) -> dict:
 - `L2_USE_C2_RETRIEVER` (default `false`) — C2Retriever を Composite に組み込むか
 - `L2_C2_URL` (default `http://localhost:8100`) — **主** C2 のベース URL (このプロファイルで書き込まれたデータが最終的に保存される C2)
 - `L2_C2_URL_READONLY` (default 空) — **副** C2 のベース URL (任意、read-only で追加参照する 2 つ目の C2)
-- `L2_C2_RETRIEVER_BUDGET_MS` (default `600`) — 1 回の /retrieve 呼び出しのタイムアウト ms
+- `L2_C2_RETRIEVER_BUDGET_MS` (default `800`) — 1 回の /retrieve 呼び出しのタイムアウト ms
 - `L2_C2_RETRIEVER_TOP_K` (default `3`) — C2Retriever 単独の取得件数 (CompositeRetriever 側でさらに merge して top_k に絞る)
 
 ### 5.2.1 新設 (Block 5 / Phase 1.5)

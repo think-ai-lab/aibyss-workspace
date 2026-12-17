@@ -1,6 +1,7 @@
 # Architecture — A.I.byss Suite
 
 > v0.2 (2026-05-25) — Walking Skeleton 〜 Axis A〜D 〜 Phase 0.5 系列の実装状況に合わせて更新。
+> 2026-11-20: 失敗の知らせ `system.degraded` と、V2 が `/status` へ配る `hud.degraded` をイベントの表へ追記。
 > 全体像の編集可能な図: [`diagrams/aibyss-suite-integration.drawio`](diagrams/aibyss-suite-integration.drawio) ・
 > 一発話のイベントライフサイクル: [`diagrams/event-lifecycle.drawio`](diagrams/event-lifecycle.drawio)
 
@@ -35,7 +36,7 @@ flowchart TD
 |--------|-----------|---------|
 | **L2** | `aibyss-lab-lounge` | 音声/テキスト入力・STT・キャラクター ルーティング・LLM 推論（OpenAI/Gemini/Anthropic）・TTS 合成（VOICEVOX/VOICEPEAK/Edge）・MCP ツール（Agent モード）・挙手制自発介入（Dispatcher）・CharacterStatusManager・OBS 立ち絵連携・イベント発行（runtime 中心） |
 | **C2** | `aibyss-coral-chronicle` | Event ingest・append-only RAW 永続化（正史 / `stream_idx` 採番）・意味検索（sqlite-vec + Voyage AI）・Embedding Deriver・`/timeline`・`/retrieve`・`/retrieve/recent`（L2 への RAG 提供） |
-| **V2** | `aibyss-nautilus-v2` | Event Bus 購読・`tts.done` から `hud.caption` 生成・OBS overlay（字幕 / 吹き出し / キャラ状態）への WebSocket broadcast。【将来構想】コメント潮流分析・モデレーション |
+| **V2** | `aibyss-nautilus-v2` | Event Bus 購読・`tts.done` から `hud.caption` 生成・OBS overlay（字幕 / 吹き出し / キャラ状態）への WebSocket broadcast・`system.degraded` を `/status` の劣化の帯へ（`hud.degraded`）。【将来構想】コメント潮流分析・モデレーション |
 
 > **Coral Chronicle RAW store** は独立したサービスではなく、C2 内部の append-only ストレージ層です。
 > `stream_idx`（全体順序キー）は C2 が採番する専権フィールドで、L2/V2 は Envelope に含めません（G-1）。
@@ -82,12 +83,19 @@ sequenceDiagram
 | `bubble.update` | lab-lounge | V2 | OBS 吹き出し（category: speech_status / speech_content / raisehand） |
 | `character.status.update` | lab-lounge | V2 | キャラ内部状態 7 値（READY/THINKING/TOOL_CALLING/RAISEHAND/RAISEHAND_PROGRESSING/RAISEHAND_READY/TALKING） |
 | `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
+| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`kind` / `count` / `model` / `status`。`count: 0` は回復）。V2 が `/status` の赤い帯に出し、C2 は他のイベントと同じく保存する |
 | `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成・スキーマ検証 G-6） |
+| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`） | V2 が `system.degraded` を種類ごとにまとめた一覧。**V2 → ブラウザの WebSocket だけで流れ、Redis にも C2 にも行かない（Event Envelope でもない）** |
 
 **補足**
 - L2 は各ステップでレイテンシ等を計測でき、`llm.final.payload` に `retrieval_latency_ms` 等を載せます。
 - C2 は RAW 保存後、`utterance.final` / `llm.final` を対象に Embedding Deriver が非同期で埋め込みを生成します。
 - V2 は購読が基本ですが、`hud.caption` を発行し直す（C2 にも字幕履歴が残る）点が v0.1 から確定しました。
+- `system.degraded` の `kind` は 10 種（`router_none` / `filler_none` / `agent_fallback` / `collab_error` / `empty_response` / `refusal` / `tts_error` / `pipeline_error` / `publish_fail` / `obs_disconnected`）で、`count` は連続の回数です。
+  L2 は 0→1 と回復（`count: 0`）をすぐ送り、続く間は同じ種類を 30 秒に 1 回までに抑え、続いている種類は 60 秒ごとに送り直します。payload は `kind` / `count` / `model` / `status` の 4 項目だけで、例外の本文や URL は載せません。
+  例: [`system.degraded.json`](../specs/examples/system.degraded.json)（続いている形）・[`system.degraded.recovered.json`](../specs/examples/system.degraded.recovered.json)（回復の形）。
+- V2 は `system.degraded` を種類ごとの最新の状態にまとめます（`count: 0` で消し、180 秒更新がなければ消す）。状態が変わるたびに `hud.degraded`（`{ "type": "hud.degraded", "active": [ { kind, count, model, status } ] }`）を `/ws` の全員へ配り、接続した直後にも今の状態を 1 回送ります。
+  描くのは開発者向けの `/status` の赤い帯だけで、OBS に映る `/bubble/*` と `/` は `hud.degraded` を無視します。
 
 ---
 
@@ -133,7 +141,7 @@ v0.1 スキーマの要点：
 |------|------|------|
 | 非同期イベント | サービス間の状態遷移・通知 | **Event Bus = Redis Streams**（`aibyss:events`、Consumer Group `cg-c2` / `cg-v2`） |
 | 同期 API | RAG 参照・タイムライン取得 | **REST / HTTP**（L2 → C2 の `GET /retrieve`・`/retrieve/recent`・`/timeline`） |
-| HUD 配信 | 字幕・吹き出し・キャラ状態のブラウザ反映 | **WebSocket**（V2 → ブラウザ overlay、`/ws`。旧 SSE は Phase 0.5-L で廃止） |
+| HUD 配信 | 字幕・吹き出し・キャラ状態・劣化の帯のブラウザ反映 | **WebSocket**（V2 → ブラウザ overlay、`/ws`。旧 SSE は Phase 0.5-L で廃止） |
 | 立ち絵制御 | キャラの pose/emotion 切替 | **OBS WebSocket**（L2 → OBS Studio） |
 | バルク転送 | 音声ファイル・実験データ | out-of-band（現状はローカルファイル参照。将来: オブジェクトストレージ） |
 

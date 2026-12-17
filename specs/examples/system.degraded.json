@@ -1,0 +1,19 @@
+{
+  "$schema": "../event-envelope-0.1.schema.json",
+  "ver": "0.1",
+  "event_id": "f6a7b8c9-0006-4000-8000-5566778899aa",
+  "ts": "2026-03-02T10:00:06.100Z",
+  "stream_id": "stream-voice-001",
+  "session_id": "sess-20260302-abc",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "type": "system.degraded",
+  "source": "lab-lounge",
+  "seq": 4,
+  "links": [],
+  "payload": {
+    "kind": "router_none",
+    "count": 3,
+    "model": "claude-haiku-4-5",
+    "status": 429
+  }
+}

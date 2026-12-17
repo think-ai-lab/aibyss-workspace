@@ -1,0 +1,19 @@
+{
+  "$schema": "../event-envelope-0.1.schema.json",
+  "ver": "0.1",
+  "event_id": "a7b8c9d0-0007-4000-8000-66778899aabb",
+  "ts": "2026-03-02T10:01:12.350Z",
+  "stream_id": "stream-voice-001",
+  "session_id": "sess-20260302-abc",
+  "trace_id": "7c2f9e1a4b3d4f6a8e5d0c1b2a3f4e5d",
+  "type": "system.degraded",
+  "source": "lab-lounge",
+  "seq": 5,
+  "links": [],
+  "payload": {
+    "kind": "router_none",
+    "count": 0,
+    "model": null,
+    "status": null
+  }
+}

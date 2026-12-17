@@ -9,7 +9,7 @@
           <mxGeometry x="30" y="16" width="640" height="26" as="geometry" />
         </mxCell>
 
-        <mxCell id="gConsume" value="Redis Consumer（cg-v2）→ hud.caption 生成・broadcast" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff6ef;strokeColor=#bf8700;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="gConsume" value="Redis Consumer（cg-v2）→ hud.caption 生成・劣化の帯・broadcast" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff6ef;strokeColor=#bf8700;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="30" y="60" width="1180" height="330" as="geometry" />
         </mxCell>
         <mxCell id="gHttp" value="HTTP サーバ（node:http）— OBS browser source へ HTML 配信" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#faf3ff;strokeColor=#8250df;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;fontStyle=1;" vertex="1" parent="1">
@@ -33,17 +33,20 @@
           <mxGeometry x="460" y="210" width="340" height="40" as="geometry" />
         </mxCell>
         <mxCell id="h_self" value="hud.caption（自身）→ skip（再発行ループ防止）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
-          <mxGeometry x="460" y="262" width="340" height="36" as="geometry" />
+          <mxGeometry x="460" y="326" width="340" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="h_deg" value="system.degraded → parseDegradedPayload → applyDegraded&#10;kind ごとの最新を持つ（count 0 か 180 秒で消える）&#10;→ 一覧が変わったら hud.degraded を broadcast" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
+          <mxGeometry x="460" y="262" width="340" height="54" as="geometry" />
         </mxCell>
         <mxCell id="publish" value="publishEvent()&#10;XADD hud.caption（source: nautilus-v2）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;fontSize=11;" vertex="1" parent="1">
-          <mxGeometry x="460" y="320" width="280" height="50" as="geometry" />
+          <mxGeometry x="210" y="320" width="220" height="50" as="geometry" />
         </mxCell>
 
         <mxCell id="broadcast" value="broadcast()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#bf8700;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="860" y="150" width="140" height="44" as="geometry" />
         </mxCell>
-        <mxCell id="wss" value="WebSocketServer&#10;/ws（wsClients Set）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
-          <mxGeometry x="860" y="230" width="160" height="50" as="geometry" />
+        <mxCell id="wss" value="WebSocketServer&#10;/ws（wsClients Set）&#10;接続直後に hud.degraded" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="860" y="230" width="160" height="64" as="geometry" />
         </mxCell>
         <mxCell id="browser" value="Browser overlay（OBS）&#10;client-side で URL pathname を parse&#10;isForMe() で mode + character 自己フィルタ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f0f0ff;strokeColor=#8250df;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
           <mxGeometry x="1050" y="150" width="150" height="130" as="geometry" />
@@ -53,16 +56,18 @@
         <mxCell id="ec2" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="consumer" target="h_tts"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec3" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="consumer" target="h_bub"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec4" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="consumer" target="h_stat"><mxGeometry relative="1" as="geometry" /></mxCell>
-        <mxCell id="ec5" style="endArrow=block;html=1;strokeColor=#bf8700;dashed=1;" edge="1" parent="1" source="consumer" target="h_self"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec5" style="endArrow=block;html=1;strokeColor=#bf8700;dashed=1;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="consumer" target="h_self"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec6" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="h_tts" target="broadcast"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec7" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="h_bub" target="broadcast"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec8" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="h_stat" target="broadcast"><mxGeometry relative="1" as="geometry" /></mxCell>
-        <mxCell id="ec9" value="tts.done / bubble.update から" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;" edge="1" parent="1" source="h_bub" target="publish"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec9" value="tts.done / bubble.update から" style="endArrow=block;html=1;strokeColor=#bf8700;fontSize=10;exitX=0;exitY=0.9;exitDx=0;exitDy=0;entryX=0.8;entryY=0;entryDx=0;entryDy=0;labelBackgroundColor=#fff6ef;" edge="1" parent="1" source="h_bub" target="publish"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec10" value="XADD hud.caption" style="endArrow=block;html=1;strokeColor=#1f6feb;strokeWidth=2;fontSize=10;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" source="publish" target="redis"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="120" y="345" /></Array></mxGeometry></mxCell>
         <mxCell id="ec11" style="endArrow=block;html=1;strokeColor=#bf8700;" edge="1" parent="1" source="broadcast" target="wss"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ec12" value="WebSocket /ws" style="endArrow=block;html=1;dashed=1;dashPattern=1 2;strokeColor=#2da44e;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="wss" target="browser"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec13" style="endArrow=block;html=1;strokeColor=#bf8700;exitX=1;exitY=0.9;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="consumer" target="h_deg"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ec14" style="endArrow=block;html=1;strokeColor=#bf8700;exitX=1;exitY=0.3;exitDx=0;exitDy=0;entryX=0;entryY=0.9;entryDx=0;entryDy=0;" edge="1" parent="1" source="h_deg" target="broadcast"><mxGeometry relative="1" as="geometry" /></mxCell>
 
-        <mxCell id="routes" value="HTTP routes&#10;/ → index.html（開発 HUD）&#10;/status → status.html（状態 dashboard）&#10;/bubble/{raisehand|status}/{char} ・ /bubble/content&#10;　→ bubble.html（8 sources / Cache-Control: no-store / 起動時刻コメント注入）&#10;/ws → WebSocket upgrade（他 path は socket.destroy）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;" vertex="1" parent="1">
+        <mxCell id="routes" value="HTTP routes&#10;/ → index.html（開発 HUD）&#10;/status → status.html（状態 dashboard・劣化の赤い帯）&#10;/bubble/{raisehand|status}/{char} ・ /bubble/content&#10;　→ bubble.html（8 sources / Cache-Control: no-store / 起動時刻コメント注入）&#10;/ws → WebSocket upgrade（他 path は socket.destroy）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8250df;fontSize=11;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;" vertex="1" parent="1">
           <mxGeometry x="240" y="450" width="560" height="140" as="geometry" />
         </mxCell>
         <mxCell id="browser2" value="OBS browser source（8 + dashboard + dev）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f0f0ff;strokeColor=#8250df;fontSize=11;" vertex="1" parent="1">
