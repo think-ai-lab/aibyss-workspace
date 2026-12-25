@@ -557,7 +557,7 @@ Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Js
 | フェーズ | 内容 | コマンド例 |
 |----------|------|-----------|
 | ユニット | 関数・クラス単体 | `pnpm test` / `uv run pytest` |
-| 統合 | サービス内 DB / キャッシュ結合 | `pnpm test:integration` |
+| 統合 | サービス内 DB / キャッシュ結合 | `check-all.ps1`（テスト専用の Redis を立てて流す） |
 | E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（予定。まだ無い） |
 | スキーマ検証 | Event Envelope の JSON 検証 | `ajv validate -s specs/event-envelope-0.1.schema.json -d specs/examples/*.json` |
 
