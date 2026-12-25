@@ -561,7 +561,7 @@ Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Js
 | E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（予定。まだ無い） |
 | スキーマ検証 | Event Envelope の JSON 検証 | `ajv validate -s specs/event-envelope-0.1.schema.json -d specs/examples/*.json` |
 
-CI は **GitHub Actions** です。C2・V2・L2 は、`main`（L2 は `develop`）と `ci/` で始まる枝への push、pull request、手動の実行で、GitHub の Windows のテストが流れます（各リポの `.github/workflows/ci.yml`）。WS のテストと、Redis の統合テストは GitHub では流れないので、手元の [`check-all.ps1`](#全リポのテスト--check-allps1) で流します。
+CI は **GitHub Actions** です。C2・V2・L2 は、`main`（L2 は `develop`）と `ci/` で始まる枝への push と pull request で、GitHub の Windows のテストが流れます（各リポの `.github/workflows/ci.yml`）。WS のテストと、Redis の統合テストは GitHub では流れないので、手元の [`check-all.ps1`](#全リポのテスト--check-allps1) で流します。
 
 ---
 
