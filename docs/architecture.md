@@ -2,6 +2,7 @@
 
 > v0.2 (2026-05-25) — Walking Skeleton 〜 Axis A〜D 〜 Phase 0.5 系列の実装状況に合わせて更新。
 > 2026-11-20: 失敗の知らせ `system.degraded` と、V2 が `/status` へ配る `hud.degraded` をイベントの表へ追記。
+> 2026-12-25: `system.degraded` に声の道の不調の 3 種（`voice_*`）を追記。この 3 種は、当たるキャラの status の吹き出しにも出す。
 > 全体像の編集可能な図: [`diagrams/aibyss-suite-integration.drawio`](diagrams/aibyss-suite-integration.drawio) ・
 > 一発話のイベントライフサイクル: [`diagrams/event-lifecycle.drawio`](diagrams/event-lifecycle.drawio)
 
@@ -83,19 +84,20 @@ sequenceDiagram
 | `bubble.update` | lab-lounge | V2 | OBS 吹き出し（category: speech_status / speech_content / raisehand） |
 | `character.status.update` | lab-lounge | V2 | キャラ内部状態 7 値（READY/THINKING/TOOL_CALLING/RAISEHAND/RAISEHAND_PROGRESSING/RAISEHAND_READY/TALKING） |
 | `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
-| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`kind` / `count` / `model` / `status`。`count: 0` は回復）。V2 が `/status` の赤い帯に出し、C2 は他のイベントと同じく保存する |
+| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`kind` / `count` / `model` / `status`。`count: 0` は回復）。V2 が `/status` の赤い帯に出し（声の 3 種は、当たるキャラの status の吹き出しにも）、C2 は他のイベントと同じく保存する |
 | `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成・スキーマ検証 G-6） |
-| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`） | V2 が `system.degraded` を種類ごとにまとめた一覧。**V2 → ブラウザの WebSocket だけで流れ、Redis にも C2 にも行かない（Event Envelope でもない）** |
+| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`・`/bubble/status/*`） | V2 が `system.degraded` を種類ごとにまとめた一覧。**V2 → ブラウザの WebSocket だけで流れ、Redis にも C2 にも行かない（Event Envelope でもない）** |
 
 **補足**
 - L2 は各ステップでレイテンシ等を計測でき、`llm.final.payload` に `retrieval_latency_ms` 等を載せます。
 - C2 は RAW 保存後、`utterance.final` / `llm.final` を対象に Embedding Deriver が非同期で埋め込みを生成します。
 - V2 は購読が基本ですが、`hud.caption` を発行し直す（C2 にも字幕履歴が残る）点が v0.1 から確定しました。
-- `system.degraded` の `kind` は 10 種（`router_none` / `filler_none` / `agent_fallback` / `collab_error` / `empty_response` / `refusal` / `tts_error` / `pipeline_error` / `publish_fail` / `obs_disconnected`）で、`count` は連続の回数です。
+- `system.degraded` の `kind` は 13 種（`router_none` / `filler_none` / `agent_fallback` / `collab_error` / `empty_response` / `refusal` / `tts_error` / `pipeline_error` / `publish_fail` / `obs_disconnected` / `voice_studio_down` / `voice_sender_down` / `voice_studio_missed`）で、`count` は連続の回数です。
+  `voice_*` の 3 種は声の道の不調で、`model` にはモデル ID ではなく、道や声のキー（`irodori_vd`、`voicevox`、`chisame` など）が入ります。
   L2 は 0→1 と回復（`count: 0`）をすぐ送り、続く間は同じ種類を 30 秒に 1 回までに抑え、続いている種類は 60 秒ごとに送り直します。payload は `kind` / `count` / `model` / `status` の 4 項目だけで、例外の本文や URL は載せません。
   例: [`system.degraded.json`](../specs/examples/system.degraded.json)（続いている形）・[`system.degraded.recovered.json`](../specs/examples/system.degraded.recovered.json)（回復の形）。
 - V2 は `system.degraded` を種類ごとの最新の状態にまとめます（`count: 0` で消し、180 秒更新がなければ消す）。状態が変わるたびに `hud.degraded`（`{ "type": "hud.degraded", "active": [ { kind, count, model, status } ] }`）を `/ws` の全員へ配り、接続した直後にも今の状態を 1 回送ります。
-  描くのは開発者向けの `/status` の赤い帯だけで、OBS に映る `/bubble/*` と `/` は `hud.degraded` を無視します。
+  開発者向けの `/status` は、全種類を赤い帯に描きます。OBS に映る側は声の 3 種だけを、当たるキャラの `/bubble/status/*` の吹き出しに赤く出します（オクタメイドは `voice_sender_down`、ミミ様・ちさめさん・さくらさんは `voice_studio_down` と自分の `voice_studio_missed`）。ほかの種類は `/bubble/*` に出さず、`/` はどの種類も出しません。
 
 ---
 
