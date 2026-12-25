@@ -54,9 +54,9 @@ flowchart LR
 | `bubble.update` | lab-lounge | V2 | OBS 吹き出し（speech_status / speech_content / raisehand） |
 | `character.status.update` | lab-lounge | V2 | キャラ内部状態（7 状態）→ `/status` dashboard |
 | `dispatcher.queue.update` / `dispatcher.handraise.update` | lab-lounge | V2 | 挙手・キュー状態（運用デバッグ HUD） |
-| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`count: 0` は回復）→ V2 が `/status` の赤い帯に出す。C2 は保存 |
+| `system.degraded` | lab-lounge | V2 / C2 | LLM・TTS・OBS などの失敗の知らせ（`count: 0` は回復）→ V2 が `/status` の赤い帯に出す（声の不調は、当たるキャラの status の吹き出しにも）。C2 は保存 |
 | `hud.caption` | nautilus-v2 | C2 | 字幕表示用（tts.done / bubble.update から生成） |
-| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`） | `system.degraded` を種類ごとにまとめた一覧。WebSocket だけで流れ、Redis には流れない |
+| `hud.degraded` | nautilus-v2 | ブラウザ（`/status`・`/bubble/status/*`） | `system.degraded` を種類ごとにまとめた一覧。WebSocket だけで流れ、Redis には流れない |
 
 > `stream_idx` は C2 が採番する専権フィールドで、Envelope には含めない（G-1）。
 
@@ -99,7 +99,7 @@ Suite の起動と点検は `scripts/` のコマンドで行います。`start`,
 .\scripts\aibyss.ps1 start -DryRun       # 何も変えずに、手順と判定だけを表示
 ```
 
-Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いているかを確かめます。L2（`run_loop`）は対話的なので、案内に出る `l2-start-dev.bat` / `l2-start-prod.bat` で別途起動します。
+Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いているかを確かめます。L2（`run_loop`）は対話的なので、案内に出る `l2-start-dev.bat` / `l2-start-prod.bat` で別途起動します。本物の声を使う設定（L2 の `L2_USE_REAL_TTS=true`）では、L2 の起動前の点検が全員の声を 1 回ずつ実際に作ります。irodori が立っていないと L2 の起動が止まるので、`-Irodori` を付けて先に立てておきます。
 
 | 確かめること | 失敗の扱い |
 |---|---|
@@ -397,8 +397,10 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) がインストール済みであること
 - 全リポジトリを同じ親ディレクトリに clone 済みであること
 
+L2（`aibyss-lab-lounge`）だけは `develop` を取ります。Suite で組み合わせる L2 は `develop` で、`main` は単体で公開している前の版です。
+
 ```bash
-git clone https://github.com/think-ai-lab/aibyss-lab-lounge
+git clone -b develop https://github.com/think-ai-lab/aibyss-lab-lounge
 git clone https://github.com/think-ai-lab/aibyss-coral-chronicle
 git clone https://github.com/think-ai-lab/aibyss-nautilus-v2
 git clone https://github.com/think-ai-lab/aibyss-workspace
@@ -555,11 +557,11 @@ Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Js
 | フェーズ | 内容 | コマンド例 |
 |----------|------|-----------|
 | ユニット | 関数・クラス単体 | `pnpm test` / `uv run pytest` |
-| 統合 | サービス内 DB / キャッシュ結合 | `pnpm test:integration` |
-| E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（CI 環境のみ予定） |
+| 統合 | サービス内 DB / キャッシュ結合 | `check-all.ps1`（テスト専用の Redis を立てて流す） |
+| E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（予定。まだ無い） |
 | スキーマ検証 | Event Envelope の JSON 検証 | `ajv validate -s specs/event-envelope-0.1.schema.json -d specs/examples/*.json` |
 
-CI は **GitHub Actions** で構成予定（各リポに `.github/workflows/` を追加）。
+CI は **GitHub Actions** です。C2・V2・L2 は、`main`（L2 は `develop`）と `ci/` で始まる枝への push と pull request で、GitHub の Windows のテストが流れます（各リポの `.github/workflows/ci.yml`）。WS のテストと、Redis の統合テストは GitHub では流れないので、手元の [`check-all.ps1`](#全リポのテスト--check-allps1) で流します。
 
 ---
 
