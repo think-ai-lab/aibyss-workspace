@@ -99,7 +99,7 @@ Suite の起動と点検は `scripts/` のコマンドで行います。`start`,
 .\scripts\aibyss.ps1 start -DryRun       # 何も変えずに、手順と判定だけを表示
 ```
 
-Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いているかを確かめます。L2（`run_loop`）は対話的なので、案内に出る `l2-start-dev.bat` / `l2-start-prod.bat` で別途起動します。
+Redis → VOICEVOX → C2 → V2 の順に起動して、本当に動いているかを確かめます。L2（`run_loop`）は対話的なので、案内に出る `l2-start-dev.bat` / `l2-start-prod.bat` で別途起動します。本物の声を使う設定（L2 の `L2_USE_REAL_TTS=true`）では、L2 の起動前の点検が全員の声を 1 回ずつ実際に作ります。irodori が立っていないと L2 の起動が止まるので、`-Irodori` を付けて先に立てておきます。
 
 | 確かめること | 失敗の扱い |
 |---|---|

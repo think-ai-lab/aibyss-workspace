@@ -308,7 +308,7 @@ API キーなどの機密情報をリポジトリに混入させないための�
 | 変数名（例） | 用途 |
 |-------------|------|
 | `OPENAI_API_KEY` | LLM / Embedding API 認証 |
-| `ANTHROPIC_API_KEY` | LLM API 認証（フォールバック時） |
+| `ANTHROPIC_API_KEY` | LLM API 認証（Anthropic のモデルを使うキャラ） |
 | `V2_PLATFORM_API_KEY` | YouTube / Twitch API 認証 |
 | `C2_API_KEY` | Coral Chronicle REST API の認証トークン（TBD） |
 | `MINIO_ROOT_PASSWORD` | MinIO 管理者パスワード（開発用） |

@@ -218,7 +218,7 @@ C2_API_URL=http://localhost:8100      # Coral Chronicle REST API
 
 ```
 OPENAI_API_KEY=sk-...              # LLM API 認証（OpenAI）
-ANTHROPIC_API_KEY=sk-ant-...       # LLM API 認証（Anthropic・フォールバック用）
+ANTHROPIC_API_KEY=sk-ant-...       # LLM API 認証（Anthropic のモデルを使うキャラ）
 C2_API_KEY=...                     # Coral Chronicle REST API 認証トークン（TBD）
 L2_STT_CLOUD_API_KEY=...           # クラウド STT フォールバック用 API キー（TBD）
 ```
