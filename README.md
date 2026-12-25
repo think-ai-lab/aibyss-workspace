@@ -397,8 +397,10 @@ Walking Skeleton の実装状況に合わせて段階的に整備しています
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) がインストール済みであること
 - 全リポジトリを同じ親ディレクトリに clone 済みであること
 
+L2（`aibyss-lab-lounge`）だけは `develop` を取ります。Suite で組み合わせる L2 は `develop` で、`main` は単体で公開している前の版です。
+
 ```bash
-git clone https://github.com/think-ai-lab/aibyss-lab-lounge
+git clone -b develop https://github.com/think-ai-lab/aibyss-lab-lounge
 git clone https://github.com/think-ai-lab/aibyss-coral-chronicle
 git clone https://github.com/think-ai-lab/aibyss-nautilus-v2
 git clone https://github.com/think-ai-lab/aibyss-workspace
@@ -556,10 +558,10 @@ Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Js
 |----------|------|-----------|
 | ユニット | 関数・クラス単体 | `pnpm test` / `uv run pytest` |
 | 統合 | サービス内 DB / キャッシュ結合 | `pnpm test:integration` |
-| E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（CI 環境のみ予定） |
+| E2E | サービス間イベントフロー全通し | `pnpm test:e2e`（予定。まだ無い） |
 | スキーマ検証 | Event Envelope の JSON 検証 | `ajv validate -s specs/event-envelope-0.1.schema.json -d specs/examples/*.json` |
 
-CI は **GitHub Actions** で構成予定（各リポに `.github/workflows/` を追加）。
+CI は **GitHub Actions** です。C2・V2・L2 は、`main`（L2 は `develop`）と `ci/` で始まる枝への push、pull request、手動の実行で、GitHub の Windows のテストが流れます（各リポの `.github/workflows/ci.yml`）。WS のテストと、Redis の統合テストは GitHub では流れないので、手元の [`check-all.ps1`](#全リポのテスト--check-allps1) で流します。
 
 ---
 
