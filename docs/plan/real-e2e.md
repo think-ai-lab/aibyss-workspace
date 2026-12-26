@@ -33,7 +33,7 @@ Phase 1〜5 の成果（real STT / real LLM / real TTS / LangSmith observability
 | `OPENAI_API_KEY` | real STT (Whisper) + real LLM | OpenAI API |
 | `LANGSMITH_API_KEY` | tracing（任意） | https://smith.langchain.com |
 | Node.js 20+ / pnpm 9+ | V2 起動 | https://pnpm.io |
-| Python 3.11+ / uv | L2 / C2 起動 | https://github.com/astral-sh/uv |
+| Python 3.12+ / uv | L2 / C2 起動 | https://github.com/astral-sh/uv |
 
 ---
 

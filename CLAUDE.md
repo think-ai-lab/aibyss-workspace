@@ -90,7 +90,7 @@ utterance.final → llm.final → tts.done → hud.caption
 
 | サービス | 言語/ランタイム | 主要ライブラリ |
 |---------|--------------|-------------|
-| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK / VOICEVOX / irodori-TTS (sidecar), obsws-python |
+| L2 | Python 3.12+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK / VOICEVOX / irodori-TTS (sidecar), obsws-python |
 | C2 | Python 3.11+ / uv | FastAPI, SQLite, sqlite-vec, Voyage AI (httpx), Redis, numpy |
 | V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
 | WS | — | Docker Compose (Redis 7-alpine) |

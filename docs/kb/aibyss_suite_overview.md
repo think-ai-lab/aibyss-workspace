@@ -61,7 +61,7 @@ utterance.final → llm.final → tts.done → hud.caption
 
 | サービス | 言語 / ランタイム | 主要依存 |
 |---------|---------------|---------|
-| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEVOX |
+| L2 | Python 3.12+ / uv | OpenAI API, LangSmith, Redis, VOICEVOX |
 | C2 | Python 3.11+ / uv | FastAPI, SQLite, Redis |
 | V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
 | インフラ | Docker Compose | Redis 7-alpine |
