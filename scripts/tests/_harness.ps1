@@ -4,7 +4,7 @@
 # WHY: Pester は Windows 標準の版が古く、入れ直しを前提にすると「clone してすぐ流す」ができない。
 #      必要なのは判定と集計だけなので、ここで賄う。
 #
-# 実サービスには触らない。ポートはすべて OS に空きを選ばせた高位ポートで、LAN 側のアドレスの代わりに
+# 実サービスには触らない。ポートはすべて空きを確かめた高位ポートで、LAN 側のアドレスの代わりに
 # 127.0.0.2 を使い（同じ loopback なので外へ出ない）、docker などのコマンドは PATH の先頭に置いた偽物で受ける。
 
 Set-StrictMode -Version Latest
@@ -17,6 +17,11 @@ $script:TestCases = [System.Collections.Generic.List[pscustomobject]]::new()
 $script:Sandboxes = [System.Collections.Generic.List[string]]::new()
 $script:FakeServers = [System.Collections.Generic.List[object]]::new()
 $script:ChildWrapper = Join-Path $PSScriptRoot "pwsh-utf8.cmd"
+
+# テストが使うポートの範囲と、次に試す番号（Get-FreeTcpPort を参照）。
+$script:TestPortFirst = 40000
+$script:TestPortLast = 46999
+$script:NextTestPort = Get-Random -Minimum $script:TestPortFirst -Maximum ($script:TestPortLast + 1)
 
 . (Join-Path $script:ScriptsDir "lib/native.ps1")
 
@@ -227,18 +232,33 @@ function Remove-TestSandboxes {
 function Get-FreeTcpPort {
     <#
     .SYNOPSIS
-        OS に空きの高位ポートを選ばせて返す。
+        空いている高位ポートを 1 つ選んで返す。同じテストファイルの中では、同じ番号を 2 回返さない。
+
+    .DESCRIPTION
+        WHY: 番号を OS に選ばせると、Windows では 49152 以降が返る。ここは、ほかのプログラムが外へつなぐたびに OS が
+        配る範囲でもある。番号を返してから偽のサーバが開くまでの間に取られると、「別のプロセスが使用中です」となり、
+        調べたいことと関係なくテストが落ちる。配る範囲の外から選べば、取られない。
 
     .OUTPUTS
         int
     #>
-    $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-    $probe.Start()
-    try {
-        return $probe.LocalEndpoint.Port
-    } finally {
-        $probe.Stop()
+    foreach ($null in $script:TestPortFirst..$script:TestPortLast) {
+        $port = $script:NextTestPort
+        $script:NextTestPort = if ($port -ge $script:TestPortLast) { $script:TestPortFirst } else { $port + 1 }
+        # listen はしない（外から届くアドレスで listen すると、Windows のファイアウォールが許可を尋ねてくる）。
+        $socket = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+        $socket.ExclusiveAddressUse = $true
+        try {
+            $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, $port))
+            return $port
+        } catch [System.Net.Sockets.SocketException] {
+            # 使用中か、Windows が予約している番号。次を試す。
+            $null = $_
+        } finally {
+            $socket.Dispose()
+        }
     }
+    throw "$($script:TestPortFirst)〜$($script:TestPortLast) に、空いているポートがありません"
 }
 
 function New-ReservedTcpPort {
