@@ -32,11 +32,18 @@ PowerShell から直接 (L2 の uv 環境で実行):
 【出力】
   aibyss-workspace/reports/observe-{YYYYMMDD-HHMMSS}.md
   (LangSmith run URL 付きのターン詳細 / 要約検出 / C2 イベント表)
+
+【終了コード】
+  0 = レポートを書けた (鍵が無くて LangSmith を取らなかった場合と、記録が 0 件の場合を含む)
+  1 = LangSmith の記録を取れなかった。
+      root run の取得に失敗した (project が無いなど) ときはレポートを書かない。
+      子の run だけ取れなかったターンがあるときは、その旨を書いたレポートを残す。
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -115,9 +122,34 @@ class TurnSummary:
     ask_character_calls: list[AskCharacterCall] = field(default_factory=list)
     summarization_hits: list[str] = field(default_factory=list)
     error: str | None = None
+    # 子の run を取れなかったターンは True。ask_character が 0 回でも「呼んでいない」とは言えない。
+    children_missing: bool = False
+
+
+class LangSmithFetchError(Exception):
+    """root run を取れず、ターンが何件あったのか分からないことを表す。
+
+    WHY: 空のリストを返すと「記録が 0 件」と区別できないため、例外にして呼び出し元を止める。
+    """
 
 
 # ─── LangSmith からの取得 ─────────────────────────────────────
+
+
+# runs.query で受け取る項目。指定しない項目は返らない (何も指定しないと id だけ) ので、
+# このスクリプトが読むものはすべて並べる。APP_PATH は LangSmith の画面の URL を作るのに使う。
+RUN_SELECTS = [
+    "ID",
+    "NAME",
+    "START_TIME",
+    "END_TIME",
+    "INPUTS",
+    "OUTPUTS",
+    "ERROR",
+    "METADATA",
+    "TRACE_ID",
+    "APP_PATH",
+]
 
 
 def fetch_runs(
@@ -125,41 +157,89 @@ def fetch_runs(
     since: datetime,
     api_key: str | None = None,
 ) -> list[TurnSummary]:
-    """LangSmith から指定期間の root run を取得し TurnSummary に変換する。"""
+    """LangSmith から指定期間の root run を取得し TurnSummary に変換する。
+
+    Args:
+        project: LangSmith の project 名。
+        since: この時刻以降に始まった run を対象にする。
+        api_key: LangSmith の API キー。省略時は SDK が環境変数から読む。
+
+    Returns:
+        ターンの一覧 (新しい順)。記録が無ければ空のリスト。
+        子の run を取れなかったターンは children_missing が True になる。
+
+    Raises:
+        LangSmithFetchError: langsmith が入っていない、project が見つからない、
+            root run の取得に失敗した、などでターンの一覧を作れないとき。
+    """
     if LangSmithClient is None:
-        print(
-            "ERROR: langsmith パッケージが見つかりません。`uv run --extra obs` で実行してください。",
-            file=sys.stderr,
+        raise LangSmithFetchError(
+            "langsmith パッケージが見つかりません。`uv run --extra obs` で実行してください。"
         )
-        return []
 
     # LangSmith SDK は環境変数 LANGSMITH_API_KEY または LANGCHAIN_API_KEY を読む。
     # 明示的に渡された場合はそれを使う。
     if api_key:
         os.environ["LANGSMITH_API_KEY"] = api_key
-    client = LangSmithClient()
 
     print(
         f"[observe] LangSmith から root run を取得中 "
         f"(project={project}, since={since.isoformat()})..."
     )
     try:
-        roots = list(client.list_runs(
-            project_name=project,
-            start_time=since,
-            is_root=True,
-        ))
+        client = LangSmithClient()
+        # runs.query は project 名を受け付けないので、先に id を引く。
+        project_id = str(client.read_project(project_name=project).id)
+        # runs.query は非同期の API。非同期の接続はイベントループをまたげないので、
+        # root と子の取得を 1 回の asyncio.run にまとめる。
+        return asyncio.run(_fetch_turns(client, project_id, since))
     except Exception as exc:
-        print(f"ERROR: LangSmith API 呼び出し失敗: {exc}", file=sys.stderr)
-        return []
+        raise LangSmithFetchError(
+            f"LangSmith の記録を取得できませんでした (project={project}): "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
+
+async def _query_runs(client: Any, **params: Any) -> list[Any]:
+    """client.runs.query の結果を、続きのページも含めて全部集める。
+
+    Args:
+        client: LangSmith の Client。
+        **params: runs.query に渡す条件 (selects はここで足す)。
+
+    Returns:
+        run のリスト。途中のページで失敗した場合は例外になり、部分的な結果は返さない。
+    """
+    # await すると最初の 1 ページしか取れないので、async for で回して次のページも読む。
+    return [run async for run in client.runs.query(selects=list(RUN_SELECTS), **params)]
+
+
+async def _fetch_turns(client: Any, project_id: str, since: datetime) -> list[TurnSummary]:
+    """root run と、その子の run を取得して TurnSummary を組み立てる。
+
+    Args:
+        client: LangSmith の Client。
+        project_id: 対象 project の UUID。
+        since: この時刻以降に始まった run を対象にする。
+
+    Returns:
+        ターンの一覧。
+
+    Raises:
+        Exception: root run の取得に失敗したとき (SDK の例外がそのまま出る)。
+            子の run の失敗は例外にせず、ターンに印を付けて続ける。
+    """
+    # min_start_time を省くとサーバは直近 1 日しか探さないので、必ず渡す (子の取得も同じ)。
+    roots = await _query_runs(
+        client, project_ids=[project_id], min_start_time=since, is_root=True
+    )
     print(f"[observe]   root run = {len(roots)} 件")
 
     turns: list[TurnSummary] = []
     for root in roots:
         turn = TurnSummary(
             run_id=str(root.id),
-            run_url=_safe_attr(root, "url"),
+            run_url=_run_url(client, root),
             name=root.name or "",
             start_time=root.start_time,
             duration_ms=_calc_duration_ms(root),
@@ -171,15 +251,21 @@ def fetch_runs(
 
         # 同 trace の child run を取得して ask_character ツールを抽出
         try:
-            children = list(client.list_runs(
-                project_name=project,
+            if not root.trace_id:
+                # trace_id を渡さないと、project 全体の run が返ってしまう。
+                raise ValueError("root run に trace_id がありません")
+            children = await _query_runs(
+                client,
+                project_ids=[project_id],
+                min_start_time=since,
                 trace_id=root.trace_id,
-            ))
+            )
         except Exception as exc:
             print(
-                f"  WARN: child run 取得失敗 (root={root.id}): {exc}",
+                f"  WARN: child run 取得失敗 (root={root.id}): {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
+            turn.children_missing = True
             children = []
 
         for child in children:
@@ -187,7 +273,7 @@ def fetch_runs(
             # ToolNode 経由だと "ask_character_tool"、直接呼出しだと "ask_character"
             if cname in ("ask_character_tool", "ask_character"):
                 turn.ask_character_calls.append(
-                    _extract_ask_character_call(child)
+                    _extract_ask_character_call(client, child)
                 )
 
         # 要約フレーズ検出
@@ -197,6 +283,20 @@ def fetch_runs(
         turns.append(turn)
 
     return turns
+
+
+def _run_url(client: Any, run: Any) -> str:
+    """run を LangSmith の画面で開く URL を作る。作れなければ空文字を返す。
+
+    Args:
+        client: LangSmith の Client (画面側のホスト名を持つ)。
+        run: APP_PATH を指定して取得した run。
+    """
+    # WHY: runs.query の結果には完成した URL が無い。runs.get_url は 1 件ごとに通信するので、
+    # SDK 自身と同じく「画面のホスト + app_path」で組み立てる。
+    host = _safe_attr(client, "_host_url")
+    path = _safe_attr(run, "app_path")
+    return f"{host}{path}" if host and path else ""
 
 
 def _safe_attr(obj: Any, name: str) -> str:
@@ -252,10 +352,7 @@ def _extract_output_text(run: Any) -> str:
 
 def _extract_speaker_slug(run: Any) -> str:
     """metadata or input から speaker slug を取得。"""
-    meta = {}
-    extra = getattr(run, "extra", None)
-    if isinstance(extra, dict):
-        meta = extra.get("metadata", {}) or {}
+    meta = getattr(run, "metadata", None) or {}
     if isinstance(meta, dict):
         for key in ("aibyss.speaker_slug", "speaker_slug", "character_slug"):
             if key in meta:
@@ -268,8 +365,13 @@ def _extract_speaker_slug(run: Any) -> str:
     return ""
 
 
-def _extract_ask_character_call(child: Any) -> AskCharacterCall:
-    """child run から ask_character の引数 / 応答を抽出。"""
+def _extract_ask_character_call(client: Any, child: Any) -> AskCharacterCall:
+    """child run から ask_character の引数 / 応答を抽出。
+
+    Args:
+        client: LangSmith の Client (URL を作るのに使う)。
+        child: ask_character ツールの run。
+    """
     inp = child.inputs or {}
     out = child.outputs or {}
 
@@ -296,7 +398,7 @@ def _extract_ask_character_call(child: Any) -> AskCharacterCall:
         start_time=child.start_time,
         duration_ms=_calc_duration_ms(child),
         error=child.error if child.error else None,
-        run_url=_safe_attr(child, "url"),
+        run_url=_run_url(client, child),
     )
 
 
@@ -355,15 +457,42 @@ def generate_report(
     mode: str,
     since: datetime,
     project: str,
+    langsmith_fetched: bool = True,
 ) -> None:
-    """Markdown レポートを書き出す。"""
+    """Markdown レポートを書き出す。
+
+    Args:
+        turns: LangSmith から作ったターンの一覧。
+        c2_events: C2 のイベント。
+        output_path: 出力先。
+        mode: dev か prod。
+        since: 対象期間の始まり。
+        project: LangSmith の project 名。
+        langsmith_fetched: LangSmith を実際に取りに行ったか。False なら
+            「0 件」ではなく「取っていない」と書く。
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     lines: list[str] = []
     lines.append(f"# A.I.byss 観測レポート ({mode}, since {since.isoformat()})")
     lines.append("")
+    # 欠けがあることは、数字を読む前に目に入るよう先頭に書く。
+    missing_turns = sum(1 for t in turns if t.children_missing)
+    if missing_turns:
+        lines.append(
+            f"⚠ 子の記録を取れなかったターン: {missing_turns} 件"
+            "（ask_character の数は、実際より少なく出ている）"
+        )
+        lines.append("")
     lines.append(f"- 生成日時: {datetime.now(timezone.utc).isoformat()}")
     lines.append(f"- LangSmith project: `{project}`")
+    if not langsmith_fetched:
+        lines.append("- LangSmith: 取っていない（鍵が無い）")
+    elif not turns:
+        lines.append(
+            "- LangSmith: この期間の記録は 0 件"
+            "（考えられる理由: 記録がオフ (LANGSMITH_TRACING)、または期間 (--since) が違う）"
+        )
     lines.append(f"- ターン数: {len(turns)}")
     lines.append(f"- C2 イベント数: {len(c2_events)}")
     lines.append("")
@@ -397,7 +526,9 @@ def generate_report(
     # ── 2. ask_character 呼び出し一覧 ──
     lines.append("## 2. ask_character 呼び出し一覧")
     lines.append("")
-    if total_ask == 0:
+    if total_ask == 0 and missing_turns:
+        lines.append("(取れた記録には呼び出し無し — 子の記録が欠けているので、呼び出しの有無は分からない)")
+    elif total_ask == 0:
         lines.append("(呼び出し無し — シナリオによっては期待動作)")
     else:
         lines.append("| # | caller | → | target | question (head) | latency | error | trace |")
@@ -457,6 +588,8 @@ def generate_report(
             lines.append(f"- [LangSmith run]({turn.run_url})")
         lines.append(f"- run name: `{turn.name}`")
         lines.append(f"- duration: {turn.duration_ms:.0f} ms")
+        if turn.children_missing:
+            lines.append("- ⚠ 子の記録を取れなかった（このターンの ask_character は数えられていない）")
         in_head = turn.input_text[:120].replace("\n", " ")
         out_head = turn.output_text[:200].replace("\n", " ")
         lines.append(f"- input: `{in_head}`")
@@ -574,7 +707,13 @@ def main(argv: list[str] | None = None) -> int:
         print("WARN: LANGSMITH_API_KEY 未設定。LangSmith 取得をスキップします。", file=sys.stderr)
         turns = []
     else:
-        turns = fetch_runs(project=project, since=since, api_key=api_key)
+        try:
+            turns = fetch_runs(project=project, since=since, api_key=api_key)
+        except LangSmithFetchError as exc:
+            # 中身の無いレポートは「記録が無かった」と読めるので、書かずに失敗で終わる。
+            print(f"ERROR: {exc}", file=sys.stderr)
+            print("ERROR: レポートは書きませんでした。", file=sys.stderr)
+            return 1
 
     c2_events = fetch_c2_events(c2_url, since)
 
@@ -595,7 +734,16 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         since=since,
         project=project,
+        langsmith_fetched=bool(api_key),
     )
+    missing_turns = sum(1 for t in turns if t.children_missing)
+    if missing_turns:
+        print(
+            f"ERROR: 子の記録を取れなかったターンが {missing_turns} 件あります。"
+            "レポートの ask_character の数は、実際より少なく出ています。",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

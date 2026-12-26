@@ -96,7 +96,8 @@
 
     【終了コード】
       start と stop は成否を終了コードで返す（0 = 成功 / 1 = 失敗あり）。
-      status と observe は表示だけで、成否を終了コードでは返さない。
+      observe は observe.py の終了コードを返す（0 = レポートを書けた / 1 = LangSmith の記録を取れなかった）。
+      status は表示だけで、成否を終了コードでは返さない。
 
     【dev と prod の切り替え】
       先に stop で止める。V2 は dev と prod で同じポートを使うので、別のモードの V2 が残っていると start が失敗する。
@@ -232,5 +233,7 @@ switch ($Command) {
     }
     "observe" {
         & "$ScriptDir\observe.ps1" -Mode $Mode -Since $Since -Output $Output -Project $Project
+        # WHY: 記録を取れなかったレポートを、呼び出し元が成功と読まないようにする。
+        exit $LASTEXITCODE
     }
 }
