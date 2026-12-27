@@ -235,6 +235,73 @@ class FetchTest(ObserveTestCase):
             self.assertIn(expected, report)
 
 
+def make_turn(run_id, *, hint="octamaid", answer="作り物の答え", **fields):
+    """L2 の 1 ターンの root run を、L2 が実際に送る形で作る。
+
+    入力も出力もパイプラインの状態で、text はどちらもルカの発話。話し手 (character_slug) は、
+    始まりの時点では空で、出力の側に決まった値が入る。答えは llm_text。
+    """
+    utterance = "作り物の発話"
+    values = dict(
+        name="LangGraph",
+        inputs={"text": utterance, "character_slug": "", "speaker_hint": hint, "llm_text": ""},
+        outputs={"text": utterance, "character_slug": hint, "speaker_hint": hint, "llm_text": answer},
+    )
+    return make_run(run_id, **{**values, **fields})
+
+
+def make_partner(run_id, **fields):
+    """協働先の応答の root run を、L2 が実際に送る形で作る (状態は messages だけ)。"""
+    values = dict(name="LangGraph", inputs={"messages": ["作り物"]}, outputs={"messages": ["作り物"]})
+    return make_run(run_id, **{**values, **fields})
+
+
+class LabLoungeTurnTest(ObserveTestCase):
+    """L2 が送る形の記録を、ターンとして正しく読めるか。"""
+
+    def test_shows_who_answered_and_what_was_answered(self):
+        client = FakeClient(root_pages=[[make_turn("a")]], children={"trace-a": [[make_ask("c")]]})
+        _, _, report = self.run_main(client)
+
+        self.assertIn("— octamaid", report)
+        self.assertIn("| 1 | octamaid | → | mimi |", report)
+        self.assertIn("- input: `作り物の発話`", report)
+        self.assertIn("- output: `作り物の答え`", report)
+
+    def test_looks_for_summaries_in_the_answer(self):
+        client = FakeClient(root_pages=[[make_turn("a", answer="ミミさんによると、作り物です")]])
+        _, _, report = self.run_main(client)
+        self.assertIn("要約フレーズ検出ターン数: **1 / 1**", report)
+
+    def test_a_turn_that_stopped_midway_shows_who_was_called(self):
+        client = FakeClient(root_pages=[[make_turn("a", hint="chisame", outputs=None, error="作り物のエラー")]])
+        _, _, report = self.run_main(client)
+        self.assertIn("— chisame", report)
+
+    def test_the_partner_is_not_counted_as_a_turn(self):
+        client = FakeClient(root_pages=[[make_partner("p"), make_turn("a")]], children={"trace-a": [[make_ask("c")]]})
+        code, _, report = self.run_main(client)
+
+        self.assertEqual(code, 0)
+        self.assertIn("- ターン数: 1\n", report)
+        self.assertIn("ask_character を使ったターン数: **1 / 1**", report)
+        self.assertIn("協働先の応答: 1 件、うちエラー **0**", report)
+
+    def test_an_error_in_the_partner_is_not_lost(self):
+        partner = make_partner("p", outputs=None, error="作り物の協働先のエラー")
+        _, _, report = self.run_main(FakeClient(root_pages=[[partner, make_turn("a")]]))
+
+        self.assertIn("エラー発生ターン数: **0 / 1**", report)
+        self.assertIn("協働先の応答: 1 件、うちエラー **1**", report)
+        self.assertIn(f"❌ 作り物の協働先のエラー ([run]({HOST}/o/org/projects/p/proj/r/p))", report)
+
+    def test_only_a_partner_does_not_read_as_no_records(self):
+        """期間の始まりがターンの途中に当たると、協働先の記録だけが入る。"""
+        _, _, report = self.run_main(FakeClient(root_pages=[[make_partner("p")]]))
+        self.assertIn("- ターン数: 0\n", report)
+        self.assertNotIn("この期間の記録は 0 件", report)
+
+
 class FailureTest(ObserveTestCase):
     def assert_no_report(self, client, reason):
         """終了コード 1、理由は stderr、レポートは無し、を確かめる。"""
@@ -360,6 +427,16 @@ class SdkContractTest(unittest.TestCase):
         # 見分け方そのものが効いていることを、非推奨と分かっている関数で確かめる (消えたら飛ばす)。
         if hasattr(client_class, "list_runs"):
             self.assertTrue(is_deprecated(client_class.list_runs))
+
+
+@unittest.skipUnless(importlib.util.find_spec("lab_lounge"), "L2 (lab_lounge) が入っていない")
+class LabLoungeContractTest(unittest.TestCase):
+    """make_turn の形が、いまの L2 と合っているか。L2 のパイプラインの状態の型から確かめる。"""
+
+    def test_the_turn_has_the_fields_we_read(self):
+        from lab_lounge.graph import PipelineGraphState
+
+        self.assertLessEqual(set(make_turn("a").inputs), set(PipelineGraphState.__annotations__))
 
 
 if __name__ == "__main__":

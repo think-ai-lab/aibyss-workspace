@@ -124,6 +124,8 @@ class TurnSummary:
     error: str | None = None
     # 子の run を取れなかったターンは True。ask_character が 0 回でも「呼んでいない」とは言えない。
     children_missing: bool = False
+    # 協働先の応答の記録なら True。ターンではないので、レポートでは別に数える。
+    is_partner: bool = False
 
 
 class LangSmithFetchError(Exception):
@@ -167,6 +169,7 @@ def fetch_runs(
     Returns:
         ターンの一覧 (新しい順)。記録が無ければ空のリスト。
         子の run を取れなかったターンは children_missing が True になる。
+        協働先の応答の記録も混ざって入り、is_partner が True になる。
 
     Raises:
         LangSmithFetchError: langsmith が入っていない、project が見つからない、
@@ -247,7 +250,11 @@ async def _fetch_turns(client: Any, project_id: str, since: datetime) -> list[Tu
             output_text=_extract_output_text(root),
             speaker_slug=_extract_speaker_slug(root),
             error=root.error if root.error else None,
+            is_partner=_is_partner(root),
         )
+        if turn.is_partner:
+            turns.append(turn)
+            continue
 
         # 同 trace の child run を取得して ask_character ツールを抽出
         try:
@@ -283,6 +290,16 @@ async def _fetch_turns(client: Any, project_id: str, since: datetime) -> list[Tu
         turns.append(turn)
 
     return turns
+
+
+def _is_partner(root: Any) -> bool:
+    """root run が、ターンではなく、協働先の応答の記録かどうか。
+
+    WHY: 協働先の応答は別のスレッドで動くので、呼び出したターンの子ではなく、別の root run になる
+    (入力は messages だけ)。これもターンに数えると、協働のたびにターン数が増え、所要時間の分布もずれる。
+    """
+    inputs = root.inputs
+    return isinstance(inputs, dict) and "messages" in inputs and "text" not in inputs
 
 
 def _run_url(client: Any, run: Any) -> str:
@@ -330,10 +347,14 @@ def _extract_input_text(run: Any) -> str:
 
 
 def _extract_output_text(run: Any) -> str:
-    """run.outputs から最終応答テキストを抽出 (最大 1000 文字)。"""
+    """run.outputs から最終応答テキストを抽出 (最大 1000 文字)。
+
+    WHY llm_text が先: L2 のターンの出力はパイプラインの最後の状態で、答えは llm_text、text はルカの発話。
+    text を先に見ると、要約フレーズの検出が答えではなく発話を調べ、いつも「検出無し」になる。
+    """
     out = run.outputs or {}
     if isinstance(out, dict):
-        for key in ("final_text", "response", "text", "output", "answer"):
+        for key in ("llm_text", "final_text", "response", "text", "output", "answer"):
             if key in out:
                 v = out[key]
                 if isinstance(v, str):
@@ -351,17 +372,22 @@ def _extract_output_text(run: Any) -> str:
 
 
 def _extract_speaker_slug(run: Any) -> str:
-    """metadata or input から speaker slug を取得。"""
-    meta = getattr(run, "metadata", None) or {}
-    if isinstance(meta, dict):
-        for key in ("aibyss.speaker_slug", "speaker_slug", "character_slug"):
-            if key in meta:
-                return str(meta[key])
-    inp = run.inputs or {}
-    if isinstance(inp, dict):
-        for key in ("speaker_slug", "character_slug"):
-            if key in inp:
-                return str(inp[key])
+    """話したキャラクターの slug を取得。分からなければ空文字。
+
+    L2 のターンの入力は、話し手が決まる前の状態なので、character_slug が空文字のまま入っている。
+    決まった値は出力の側にある。空の値は「無い」とみなして、次の場所を見る。
+    途中で止まって出力が無いターンでは、呼びかけられた相手 (speaker_hint) を使う。
+    """
+    places = (
+        (getattr(run, "metadata", None), ("aibyss.speaker_slug", "speaker_slug", "character_slug")),
+        (run.outputs, ("character_slug",)),
+        (run.inputs, ("speaker_slug", "character_slug", "speaker_hint")),
+    )
+    for values, keys in places:
+        if isinstance(values, dict):
+            for key in keys:
+                if values.get(key):
+                    return str(values[key])
     return ""
 
 
@@ -462,7 +488,7 @@ def generate_report(
     """Markdown レポートを書き出す。
 
     Args:
-        turns: LangSmith から作ったターンの一覧。
+        turns: LangSmith から作ったターンの一覧 (協働先の応答の記録が混ざっていてよい)。
         c2_events: C2 のイベント。
         output_path: 出力先。
         mode: dev か prod。
@@ -472,6 +498,8 @@ def generate_report(
             「0 件」ではなく「取っていない」と書く。
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    partners = [t for t in turns if t.is_partner]
+    turns = [t for t in turns if not t.is_partner]
 
     lines: list[str] = []
     lines.append(f"# A.I.byss 観測レポート ({mode}, since {since.isoformat()})")
@@ -488,7 +516,7 @@ def generate_report(
     lines.append(f"- LangSmith project: `{project}`")
     if not langsmith_fetched:
         lines.append("- LangSmith: 取っていない（鍵が無い）")
-    elif not turns:
+    elif not turns and not partners:
         lines.append(
             "- LangSmith: この期間の記録は 0 件"
             "（考えられる理由: 記録がオフ (LANGSMITH_TRACING)、または期間 (--since) が違う）"
@@ -509,6 +537,13 @@ def generate_report(
     lines.append(f"- ask_character を使ったターン数: **{turns_with_ask} / {len(turns)}**")
     lines.append(f"- 要約フレーズ検出ターン数: **{turns_with_summary} / {len(turns)}** {'⚠' if turns_with_summary else '✓'}")
     lines.append(f"- エラー発生ターン数: **{error_turns} / {len(turns)}**")
+    if partners:
+        # ターンには数えないが、協働先で起きたエラーはここにしか出ないので、中身も並べる。
+        failed = [p for p in partners if p.error]
+        lines.append(f"- 協働先の応答: {len(partners)} 件、うちエラー **{len(failed)}**（別の記録になるので、ターンには数えない）")
+        for partner in failed:
+            link = f" ([run]({partner.run_url}))" if partner.run_url else ""
+            lines.append(f"  - ❌ {partner.error[:200].replace(chr(10), ' ')}{link}")
     if turns:
         durs = [t.duration_ms for t in turns if t.duration_ms > 0]
         if durs:
