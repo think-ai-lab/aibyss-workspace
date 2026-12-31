@@ -16,7 +16,7 @@ repos/
   aibyss-workspace/      ← 港。共通ドキュメント・スキーマ・テンプレート（このリポ）
   aibyss-lab-lounge/     ← L2。会話ランタイム（STT / LLM / TTS / イベント発行）
   aibyss-coral-chronicle/ ← C2。歴史書（append-only RAW 永続化 / timeline / 検索）
-  aibyss-nautilus-v2/    ← V2。観測器（HUD 字幕 / コメント潮流可視化）
+  aibyss-nautilus-v2/    ← V2。観測器（HUD 字幕・吹き出し・キャラ状態。コメント潮流の可視化は将来）
 ```
 
 ### データフロー
@@ -90,10 +90,10 @@ utterance.final → llm.final → tts.done → hud.caption
 
 | サービス | 言語/ランタイム | 主要ライブラリ |
 |---------|--------------|-------------|
-| L2 | Python 3.12+ / uv | OpenAI API, LangSmith, Redis, VOICEPEAK / VOICEVOX / irodori-TTS (sidecar), obsws-python |
+| L2 | Python 3.12+ / uv | OpenAI / Anthropic / Google の LLM API, LangGraph, faster-whisper, LangSmith, Redis, irodori-TTS (sidecar) / VOICEVOX / VOICEPEAK, obsws-python |
 | C2 | Python 3.11+ / uv | FastAPI, SQLite, sqlite-vec, Voyage AI (httpx), Redis, numpy |
-| V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
-| WS | — | Docker Compose (Redis 7-alpine) |
+| V2 | Node.js 24+ / TypeScript / pnpm | AJV v8, Redis, ws（WebSocket） |
+| WS | — | Docker Compose (Redis 7.4.12-alpine) |
 
 ### 起動順序（ローカル開発）
 
@@ -102,15 +102,17 @@ utterance.final → llm.final → tts.done → hud.caption
 2. VOICEVOX ← docker run --rm -p 127.0.0.1:15021:50021 voicevox/voicevox_engine:cpu-0.26.0
    (任意) irodori-TTS サイドカー ← aibyss-lab-lounge: scripts\run_irodori_sidecar.ps1 (GPU, port 18080)
    ※ 一括起動は aibyss-workspace: scripts\aibyss.ps1 start [-Irodori]
-3. C2       ← aibyss-coral-chronicle: uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
-4. V2       ← aibyss-nautilus-v2: pnpm dev
-5. L2       ← aibyss-lab-lounge: uv run python -m lab_lounge.emitter "テキスト"
+3. C2       ← aibyss-coral-chronicle: .\scripts\run_dev.ps1   (本番は run_prod.ps1)
+4. V2       ← aibyss-nautilus-v2: .\scripts\run_dev.ps1       (本番は run_prod.ps1)
+5. L2       ← aibyss-lab-lounge: .\scripts\run_dev.ps1        (本番は run_prod.ps1)
 ```
 
 ### L2 の主要環境変数
 
 ```env
 OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=...          # キャラと判定役が使う LLM に合わせて、3 社の鍵を入れる
+GEMINI_API_KEY=...
 L2_USE_REAL_STT=true
 L2_USE_REAL_LLM=true
 L2_USE_REAL_TTS=true
@@ -119,18 +121,19 @@ L2_TTS_VOICE=89
 L2_TTS_SPEAKER=Voidoll
 L2_TTS_OUTPUT_DIR=./data/audio
 L2_TTS_VOICEVOX_URL=http://127.0.0.1:15021
-L2_ENABLE_RAG=false
-L2_RAG_TOP_K=3
+L2_ENABLE_TOOLS=false
+L2_ENABLE_RAG=false            # 記憶の検索は L2_ENABLE_TOOLS も true のときだけ効く
+L2_RAG_TOP_K=5
 L2_KB_PATH=./data/index
 # Axis A で追加:
 L2_DEFAULT_SPEAKER=octamaid
-L2_PORCUPINE_ACCESS_KEY=...
+L2_PORCUPINE_ACCESS_KEY=...    # ウェイクワードに porcupine を使うときだけ
 L2_PORCUPINE_MODEL_DIR=./porcupine/
-L2_TTS_VOICEPEAK_PATH=voicepeak
+L2_TTS_VOICEPEAK_PATH=voicepeak   # VOICEPEAK を使うときだけ
 # irodori-TTS サイドカー (provider = irodori_vd / VoiceDesign):
 L2_TTS_IRODORI_URL=http://127.0.0.1:18080
-L2_IRODORI_VOICES_JSON=T:\irodori-tts\reference_voices\voices.json  # 確定設定の正典 (データ駆動)
-# irodori は pose-only。キャラ単位の provider/voice は characters.py で定義 (確定版: ミミ/ちさめ/さくら/アルカ)
+# L2_IRODORI_VOICES_JSON=<IRODORI_ROOT>\reference_voices\voices.json  # 声の設定。<IRODORI_ROOT> は irodori-tts を置いた場所
+# irodori は pose-only。キャラごとの声と LLM は L2 の characters.py で定義 (オクタメイドは VOICEVOX、ほかは irodori)
 ```
 
 ---
