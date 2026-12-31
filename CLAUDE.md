@@ -39,7 +39,7 @@ utterance.final → llm.final → tts.done → hud.caption
 
 ---
 
-## 最新のスプリント: Axis C — C2 意味検索導入 + L2 演出改善 ✅ 完了 (2026-04-12)
+## 過去スプリント: Axis C — C2 意味検索導入 + L2 演出改善 ✅ 完了 (2026-04-12)
 
 ### 主な成果
 - C2: sqlite-vec + voyage-4-large による意味検索 (v0.2)、Embedding Deriver、reindex CLI
@@ -200,13 +200,14 @@ L2_TTS_IRODORI_URL=http://127.0.0.1:18080
 | **Axis A': 配信体験・レイテンシ改善** | フィラー / VAD WebRTC / 2nd TTS / ログサニタイズ / 450 テスト (2026-04-05) |
 | **Axis B: 配信演出・会話基盤強化** | 立ち絵 OBS / 意図ゲート / C2 RAG v0.1 スケルトン / 573+52 テスト (2026-04-11) |
 | **Axis C: C2 意味検索 + L2 演出改善** | sqlite-vec + Voyage / RRF / filler emotion / pose sync / 586+121 テスト (2026-04-12) |
+| **Phase 0.5: 挙手制と状態の表示** | 挙手制の自発介入（Dispatcher）/ CharacterStatusManager / 吹き出しの分離 / SSE から WebSocket へ (2026-05) |
 
 ### Real E2E v1 の受け入れ条件（維持必須）
 
 | # | 内容 |
 |---|------|
-| R-1 | 4 イベントが C2 に保存される |
-| R-2 | `GET /timeline` で total: 4、stream_idx 0/1/2/3 |
+| R-1 | `utterance.final` / `llm.final` / `tts.done` が各 1 件と、`links` に `tts.done` を持つ `hud.caption` が 1 件、C2 に保存される |
+| R-2 | `GET /timeline` の `stream_idx` が 0 からの連番（欠番なし）。吹き出しなどのイベントも入るので、全体の件数は決まっていない |
 | R-3 | V2 ブラウザに字幕テキスト表示 |
 | R-4 | LangSmith tracing on 時に LLM run 確認可能 |
 | R-5 | audio-file path と mic path の両方で 1 往復成立 |

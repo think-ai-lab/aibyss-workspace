@@ -241,9 +241,10 @@ Invoke-TestCase "redis-test-is-kept-apart-from-the-real-redis" {
     }
 }
 
-Invoke-TestCase "documents-do-not-open-c2-to-the-lan" {
+Invoke-TestCase "documents-do-not-open-services-to-the-lan" {
     # C2 の API は認証がない。手順書のとおりに --host 0.0.0.0 で起動すると、発話の読み取りと正史への書き込みが
     # LAN へ出る。aibyss start はこの状態を赤くするので、文書と点検も食い違う。
+    # VOICEVOX も認証がないので、-p には 127.0.0.1 を付ける。版は固定する（latest だと、pull のたびに中身が変わる）。
     $wsDir = Split-Path -Parent $script:ScriptsDir
     $git = Invoke-NativeCapture -FilePath "git" -ArgumentList @("-C", $wsDir, "ls-files", "-z", "--", "*.md")
     if ($git.Started -and $git.ExitCode -eq 0) {
@@ -256,7 +257,10 @@ Invoke-TestCase "documents-do-not-open-c2-to-the-lan" {
     }
     foreach ($document in $documents) {
         $text = Get-Content -LiteralPath $document -Raw -Encoding UTF8
-        Assert-NotMatch "$text" '--host\s+0\.0\.0\.0' (Split-Path -Leaf $document)
+        $name = Split-Path -Leaf $document
+        Assert-NotMatch "$text" '--host\s+0\.0\.0\.0' $name
+        Assert-NotMatch "$text" '-p\s+(0\.0\.0\.0:)?\d+:50021' "${name}: VOICEVOX を LAN へ開いています"
+        Assert-NotMatch "$text" 'voicevox_engine:latest' "${name}: VOICEVOX の版が決まっていません"
     }
 }
 

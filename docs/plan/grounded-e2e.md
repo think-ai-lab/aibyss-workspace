@@ -2,6 +2,8 @@
 
 > v0.1 (2026-03-22) — Minimal RAG Integration + Baseline Hardening
 
+> **当時の計画です。いまの手順は [README](../../README.md)** を見てください。
+
 ---
 
 ## 目的
