@@ -2,101 +2,94 @@
 
 ## 役割・責務
 
-AITuber との会話を **止めずに・速く・安定して** 成立させる会話実行基盤。
+Lab-Lounge（L2）は、AITuber との会話を **止めずに・速く・安定して** 成立させる会話の実行基盤。ルカの声を聞き取り、だれが答えるかを決め、答えを考え、声と立ち絵で返す。どこかが失敗しても、会話を止めないことを第一にしている。
 
-- **入力経路**: テキスト直接入力 / 音声ファイル（--audio-file） / マイクリアルタイム録音
-- **出力**: Redis Streams に 3 イベント（utterance.final / llm.final / tts.done）を発行
-- **原則**: フォールバック必須。LLM・TTS・RAG が失敗しても会話を止めない
+## 聞き取り（STT）
 
-## 会話パイプライン
+マイクの声は、ずっと聞いている（常時聞き取り）。話が途切れると、そこまでを 1 つの発話として文字にする。配信では、文字にする作業を、配信しているパソコンの中の faster-whisper で行い、声を外へ送らない。設定で、OpenAI の文字起こしの API に替えることもできる。
 
-### 基本フロー（RAG オフ）
+## だれへの呼びかけかを見分ける
 
-```
-STT（音声→テキスト）→ LLM（応答生成）→ TTS（テキスト→音声）
-```
+L2 は、発話ごとに次の順に見る。
 
-### 拡張フロー（RAG オン）
+1. 挙がっている手への返事か（「さくらさん、どうぞ」など）
+2. 名前を呼んだ文か。話に名前が出ただけなら、呼びかけとは数えない
+3. 自分の得意な話題だと、新しく手を挙げるキャラクターがいるか
 
-```
-STT → Retrieve（知識ベース検索）→ LLM（知識を参照して応答生成）→ TTS
-```
+見分けるのは、答えを考える AI とは別の、小さくて速い AI。
 
-Retrieve ステップは `L2_ENABLE_RAG=true` のときのみ実行する。
-失敗 / タイムアウト時は Retrieve をスキップして非 RAG で続行する（フォールバック）。
+## 挙手（呼ばれていないときの参加）
+
+ミミ、ちさめ、さくらは、呼ばれていなくても、自分の得意な話題になると手を挙げる。画面に「手を挙げた」ことが出て、ルカが「どうぞ」と言うと話し始める。返事がないまま話が進むと、手は自然に下がる。オクタメイドは、手を挙げず、呼ばれたら答える。
+
+## フィラー（待ち時間のつなぎ）
+
+答えを考えている数秒の間、無音にならないように、短いひとことを先に話す。段は 3 つある。
+
+1. 呼ばれてすぐの短い返事（前もって作った声）
+2. その場の話題に合わせた、考え中のひとこと（小さな AI がその場で作る）
+3. まだ答えがまとまらないときの、もう少し待ってもらうひとこと
+
+## 考えるとき（LLM）
+
+答えを考えるのは、キャラクターごとに違う会社の AI。ミミは OpenAI の GPT、ちさめは Google の Gemini、さくらは Anthropic の Claude。考えながら、次の道具を自分で選んで使える。
+
+- `retrieve_memory`: 前の会話の記録（C2）と、ラボの資料を探す
+- `web_search`: インターネットを検索する
+- `ask_character`: ほかのキャラクターに相談する。1 回の答えで 2 回まで。相談された人も、自分の声で答える
+
+## 声（TTS）と立ち絵
+
+| キャラクター | 声の道具 | 声の作り方 |
+|-----------|---------|------|
+| ミミ、ちさめ、さくら | Irodori-TTS | 言葉で設計した声の見本をもとに、配信しているパソコンの GPU で、その場で作る |
+| オクタメイド | VOICEVOX（Voidoll、スピーカー ID 89） | 配信しているパソコンの中のサーバーで、その場で作る |
+
+答えは文ごとに分けて声にし、できた所から流す。声に合わせて、OBS（配信ソフト）の立ち絵の表情も替わる。
+
+## うまくいかないときの動き
+
+| 起きたこと | 動き |
+|------|------|
+| 聞き取りに失敗 | その発話は飛ばし、次の発話を待つ |
+| 記憶の検索が遅い、失敗 | 取れた分だけで答える |
+| 答えの AI が失敗、時間切れ | エラーの文は読み上げず、キャラクターの決まったひとことを話す |
+| 声が作れない | ほかの道で話せるキャラクターが短く知らせ、画面にも残す |
+| 立ち絵の OBS と切れた | 声はそのまま続け、裏でつなぎ直す |
 
 ## イベント発行
 
-1 回の会話で以下 3 イベントを順番に発行する:
+L2 は、会話の出来事を Redis Streams へ流す。C2 が記録し、V2 が画面に映す。
 
-| イベント | 内容 | links |
-|---------|------|-------|
-| `utterance.final` | STT テキスト確定 | なし |
-| `llm.final` | LLM 応答確定 | utterance.final |
-| `tts.done` | TTS 完了（音声ファイル URL） | llm.final |
+| イベント | 内容 |
+|---------|------|
+| `utterance.final` | 聞き取った文が決まった |
+| `llm.final` | 答えの文が決まった |
+| `tts.done` | 答えの声ができた（音声ファイルの場所） |
+| `bubble.update` | 吹き出し（挙手、考え中、話している内容） |
+| `character.status.update` | キャラクターの様子（待機、考え中、挙手、話し中など） |
+| `system.degraded` | 失敗の数と、続いている不調 |
+
+どの発話への答えかは、イベントの `links` をたどると分かる（`tts.done` → `llm.final` → `utterance.final`）。
 
 ## 主要コンポーネント
 
 | ファイル | 役割 |
 |---------|------|
-| `pipeline.py` | 3 イベントを順番に組み立てて publish |
-| `stt.py` | STT アダプタ（OpenAI Whisper API） |
-| `llm.py` | LLM アダプタ（OpenAI） |
-| `graph.py` | LangGraph 1-node グラフ（LLM 呼び出し） |
-| `tts.py` | TTS アダプタ（VOICEVOX / edge-tts） |
-| `retriever.py` | Retriever インターフェース（将来 C2 差し替え可能） |
-| `kb_loader.py` | Markdown ドキュメント読み込み・チャンク化 |
-| `audio_io.py` | マイク録音・スピーカー再生 |
-| `run_once.py` | 1 往復会話 CLI |
-| `bus.py` | Redis Streams publisher（XADD） |
-| `observability.py` | LangSmith 観測ヘルパー |
+| `run_loop.py` | 配信で使う、聞く → 答えるの繰り返し |
+| `wake_word.py` | 常時聞き取りと、呼びかけの受け付け |
+| `router.py` | だれへの呼びかけか、だれが手を挙げるかの判定 |
+| `dispatcher.py` | 応答の順番と挙手の管理 |
+| `graph.py` | LangGraph のエージェント（LLM と道具） |
+| `mcp_servers/` | 道具（記憶の検索、Web 検索、相談） |
+| `tts.py` | 声の道具とのやりとり |
+| `filler.py` | 待ち時間のつなぎ |
+| `retriever.py` | ラボの資料と C2 の記録を探して、まとめる |
+| `obs.py` | OBS の立ち絵の切り替え |
+| `preflight.py` | 配信前の点検 |
 
-## TTS プロバイダ
-
-| プロバイダ | 出力形式 | 用途 |
-|-----------|---------|------|
-| `voicevox` | WAV | **標準（推奨）**。ローカル Docker で起動 |
-| `edge_tts` | MP3 | 再生なし or WAV 変換ありの環境のみ |
-
-VOICEVOX スピーカー ID 例: `89`（Voidoll / オクタメイドの声）
-
-## 主要環境変数
-
-| 変数 | デフォルト | 説明 |
-|------|----------|------|
-| `L2_USE_REAL_STT` | `false` | true: OpenAI Whisper API を使用 |
-| `L2_USE_REAL_LLM` | `false` | true: real LLM を使用 |
-| `L2_USE_REAL_TTS` | `false` | true: real TTS を使用 |
-| `L2_TTS_PROVIDER` | `voicevox` | TTS プロバイダ |
-| `L2_TTS_VOICE` | `89` | スピーカー ID（voicevox の場合） |
-| `L2_ENABLE_RAG` | `false` | true: 知識ベース検索を有効化 |
-| `L2_RAG_TOP_K` | `3` | 取得する文書数 |
-| `L2_KB_PATH` | `./data/index` | index の配置パス |
-| `L2_SILENCE_THRESHOLD` | `0.005` | 無音判定しきい値（float32 RMS） |
-
-## RAG 設計方針（Grounded E2E v1）
-
-- **L2 ローカル実装**: C2 に依存せず、ローカルの index ファイルで RAG を動作させる
-- **Retriever 抽象化**: 将来 C2 API に差し替え可能な設計
-- **フォールバック必須**: RAG 失敗時は非 RAG で会話を継続
-- **answer_mode**: `grounded`（RAG あり）/ `fallback`（RAG 失敗時）を LangSmith メタデータで記録
-- **query rewrite なし**: STT テキストをそのままクエリとして使用（top-k 固定）
-
-## フォールバック設計
-
-| 障害 | 動作 |
-|------|------|
-| STT 失敗 | 処理を中断（LLM/TTS には進まない） |
-| RAG タイムアウト / 失敗 | RAG スキップして非 RAG で LLM 呼び出し |
-| LLM エラー | 定型フォールバック応答を返す |
-| TTS 失敗 | テキストのみ保存、音声なしで tts.done を発行 |
-| 再生失敗（MP3 等） | 警告ログのみ。PipelineResult は返す |
+環境変数と細かい動きは、`aibyss-lab-lounge` の README にある。
 
 ## 知識ベース管理
 
-```
-aibyss-workspace/docs/kb/   ← 真実源（正本。git 管理）
-aibyss-lab-lounge/data/index/ ← ビルド生成物（.gitignore 対象）
-```
-
-index は `scripts/build_index.py` で生成する。seed corpus を更新した場合は再実行が必要。
+キャラクターが探すラボの資料は、`aibyss-workspace` の `docs/kb/` にある文書が元。文書を直したら、`aibyss-lab-lounge` で `scripts/build_index.py` を動かし、検索用の索引（`data/index/`）を作り直す。作り直すまで、キャラクターは前の内容で答える。
