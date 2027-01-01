@@ -28,7 +28,7 @@
         <mxCell id="a_rec" value="audio_io 録音 + VAD（webrtc / rms）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="50" y="170" width="260" height="40" as="geometry" />
         </mxCell>
-        <mxCell id="a_stt" value="STT（OpenAI Whisper / faster-whisper / sherpa-onnx）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
+        <mxCell id="a_stt" value="STT（faster-whisper / OpenAI / sherpa-onnx）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="50" y="230" width="260" height="40" as="geometry" />
         </mxCell>
         <mxCell id="a_router" value="router（wake hint → 文字列一致 → LLM router → default）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#1f6feb;fontSize=11;" vertex="1" parent="1">
@@ -61,13 +61,13 @@
         <mxCell id="b_gen" value="generation — LangGraph&#10;simple LLM node ｜ ReAct agent（L2_ENABLE_TOOLS）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;align=left;spacingLeft=6;" vertex="1" parent="1">
           <mxGeometry x="400" y="245" width="300" height="56" as="geometry" />
         </mxCell>
-        <mxCell id="b_tools" value="MCP tools — ask_character / web_search / retrieve_memory" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
+        <mxCell id="b_tools" value="ツール — ask_character / web_search / retrieve_memory" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;dashed=1;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="400" y="320" width="300" height="40" as="geometry" />
         </mxCell>
         <mxCell id="b_llm" value="llm.final 発行（seq=1、rag_used / answer_mode 付与）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="400" y="380" width="300" height="40" as="geometry" />
         </mxCell>
-        <mxCell id="b_tts" value="TTS 合成 — VOICEVOX / VOICEPEAK / Edge TTS（chunk 再生）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
+        <mxCell id="b_tts" value="TTS 合成 — irodori-TTS / VOICEVOX / VOICEPEAK / Edge TTS（chunk 再生）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="400" y="440" width="300" height="40" as="geometry" />
         </mxCell>
         <mxCell id="b_ttsd" value="tts.done 発行（seq=2）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2da44e;fontSize=11;" vertex="1" parent="1">
@@ -124,7 +124,7 @@
         <mxCell id="ed4" value="" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_think" target="d_talk"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ed5" value="完了" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;dashed=1;" edge="1" parent="1" source="d_talk" target="d_ready"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="850" y="850" /><mxPoint x="440" y="850" /></Array></mxGeometry></mxCell>
         <mxCell id="ed6" value="挙手" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_ready" target="d_rp"><mxGeometry relative="1" as="geometry" /></mxCell>
-        <mxCell id="ed7" value="BG LLM 完了" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_rp" target="d_rr"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="ed7" value="すぐに" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_rp" target="d_rr"><mxGeometry relative="1" as="geometry" /></mxCell>
         <mxCell id="ed8" value="承認" style="endArrow=block;html=1;strokeColor=#8250df;fontSize=10;" edge="1" parent="1" source="d_rr" target="d_talk"><mxGeometry relative="1" as="geometry" /></mxCell>
 
       </root>
