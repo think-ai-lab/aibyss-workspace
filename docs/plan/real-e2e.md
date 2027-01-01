@@ -2,6 +2,8 @@
 
 > v0.1 (2026-03-15) — Walking Skeleton (Step 1〜6) + Phase 1〜5 完了後の real E2E 確認手順。
 
+> **当時の計画です。いまの手順は [README](../../README.md)** を見てください。
+
 ---
 
 ## 目的
@@ -29,11 +31,11 @@ Phase 1〜5 の成果（real STT / real LLM / real TTS / LangSmith observability
 | リソース | 用途 | 取得先 |
 |---------|------|-------|
 | Docker Desktop | Redis + VOICEVOX Engine 起動 | https://www.docker.com |
-| VOICEVOX Engine | real TTS (WAV 出力) | `docker pull voicevox/voicevox_engine:latest` |
+| VOICEVOX Engine | real TTS (WAV 出力) | `docker pull voicevox/voicevox_engine:cpu-0.26.0` |
 | `OPENAI_API_KEY` | real STT (Whisper) + real LLM | OpenAI API |
 | `LANGSMITH_API_KEY` | tracing（任意） | https://smith.langchain.com |
 | Node.js 20+ / pnpm 9+ | V2 起動 | https://pnpm.io |
-| Python 3.11+ / uv | L2 / C2 起動 | https://github.com/astral-sh/uv |
+| Python 3.12+ / uv | L2 / C2 起動 | https://github.com/astral-sh/uv |
 
 ---
 
@@ -62,7 +64,7 @@ docker compose exec redis redis-cli ping   # -> PONG
 ### ターミナル 2 — VOICEVOX Engine
 
 ```powershell
-docker run --rm -p 50021:50021 voicevox/voicevox_engine:latest
+docker run --rm -p 127.0.0.1:15021:50021 voicevox/voicevox_engine:cpu-0.26.0
 # "Application startup complete." が出るまで待つ (初回は image pull あり)
 ```
 
@@ -142,7 +144,7 @@ uv sync --extra stt --extra llm --extra tts
 #    L2_TTS_VOICE=89
 #    L2_TTS_SPEAKER=Voidoll
 #    L2_TTS_OUTPUT_DIR=./data/audio
-#    L2_TTS_VOICEVOX_URL=http://localhost:50021
+#    L2_TTS_VOICEVOX_URL=http://127.0.0.1:15021
 
 # 3. stream-id を固定して実行（確認しやすいように）
 $SID = "real-e2e-$(Get-Date -Format 'yyyyMMdd-HHmmss')"

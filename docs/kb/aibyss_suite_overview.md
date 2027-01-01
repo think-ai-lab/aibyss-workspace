@@ -1,36 +1,41 @@
 # A.I.byss Suite — 全体概要
 
-Think-AI Lab. の配信用ツール群。深海 × AI をテーマとした AITuber 配信を支える 3 つのコアサービスで構成される。
+A.I.byss Suite（アビス・スイート）は、AITuber と話しながら配信するための道具のまとまり。Think-AI Lab. が自分で作り、配信で使っている。3 つのサービスが、それぞれ独立して動き、つなぐと 1 つの配信の仕組みになる。
 
 ## サービス構成
 
 | サービス | 識別子 | 役割 |
 |---------|--------|------|
-| **Lab-Lounge** | L2 | 会話ランタイム（STT / LLM / TTS / イベント発行） |
-| **Coral Chronicle** | C2 | 歴史書（append-only RAW 永続化 / タイムライン / 検索） |
-| **Nautilus V2** | V2 | 観測器（HUD 字幕 / コメント潮流可視化） |
+| **Lab-Lounge** | L2 | 会話ランタイム。声を聞き、だれが答えるかを決め、考えて、声で話す |
+| **Coral Chronicle** | C2 | 歴史書。会話の出来事を残し、あとから探せるようにする |
+| **Nautilus V2** | V2 | 観測器。字幕、吹き出し、キャラクターの様子を配信画面に映す |
+
+## 1 回の会話の流れ
+
+1. ルカがマイクで話す。L2 は声をずっと聞いていて、話し終わりを見つけると、配信しているパソコンの中で文字にする（STT）
+2. 名前を呼ばれたか、話に出ただけか、だれかが手を挙げたいかを、小さくて速い AI が見分ける
+3. 呼ばれたキャラクターの AI（LLM）が答えを考える。必要なら、前の会話やラボの資料を探し（RAG）、ほかのキャラクターに相談する
+4. 考えている間は、「えーっと」のような短いひとこと（フィラー）を先に話す
+5. 答えを声にして（TTS）、立ち絵の表情と一緒に流す。V2 が字幕を出し、C2 が記録に残す
 
 ## データフロー
 
 ```
-L2 ──(emit_event: XADD)──► Redis Streams ──► C2 RAW store（append-only / 正史）
-                                               │
-L2 ──(retrieve: RAG)◄─────────────────────────┤ NOTE / Index（派生）
-                                               │         ▲
-V2 ──(分析結果 NOTE)───────────────────────────┘─────────┘
-V2 ──(query_timeline)◄──── C2 REST API
+マイク ──► L2 ──(出来事を流す: XADD)──► Redis Streams ──► C2（残す / 正史）
+           ▲                              │
+           └──(前の会話を探す: HTTP)── C2   └──► V2 ──(WebSocket)──► OBS の画面
 ```
 
-## イベントフロー（確立済み）
+## イベントフロー
 
-配信中の 1 往復会話で発行されるイベント:
+1 往復の会話で流れる主なイベント:
 
 ```
 utterance.final → llm.final → tts.done → hud.caption
  (L2: 発行)      (L2: 発行)  (L2: 発行)  (V2: 発行)
 ```
 
-これら 4 イベントはすべて **Coral Chronicle (C2)** が受信・永続化する。
+ほかに、吹き出し（`bubble.update`）、キャラクターの様子（`character.status.update`）、失敗の知らせ（`system.degraded`）も流れる。
 
 ## Event Envelope（v0.1）
 
@@ -55,16 +60,16 @@ utterance.final → llm.final → tts.done → hud.caption
 - `event_id`: UUID v4。イベントの一意識別子。重複排除に使用。
 - `stream_id`: 配信セッション単位の識別子。タイムライン取得に使用。
 - `links`: 因果関係を持つ先行イベントの `event_id` リスト。
-- `seq`: 同一 `(session_id, source)` 内の連番。全体順序には使わない。
+- `seq`: 1 往復の中の順番（L2 は、聞き取った文が 0、答えの文が 1、声が 2）。全体順序には使わない。
 
 ## 技術スタック
 
 | サービス | 言語 / ランタイム | 主要依存 |
 |---------|---------------|---------|
-| L2 | Python 3.11+ / uv | OpenAI API, LangSmith, Redis, VOICEVOX |
-| C2 | Python 3.11+ / uv | FastAPI, SQLite, Redis |
-| V2 | Node.js 20+ / TypeScript / pnpm | AJV v8, Redis, SSE |
-| インフラ | Docker Compose | Redis 7-alpine |
+| L2 | Python 3.12+ / uv | LangGraph, LangChain, faster-whisper, Irodori-TTS, VOICEVOX, Redis |
+| C2 | Python 3.11+ / uv | FastAPI, SQLite, sqlite-vec, Voyage AI, Redis |
+| V2 | Node.js 24+ / TypeScript / pnpm | WebSocket, AJV v8, Redis |
+| インフラ | Docker Compose | Redis 7.4 |
 
 ## Guardrails（設計上の制約）
 
@@ -72,14 +77,18 @@ utterance.final → llm.final → tts.done → hud.caption
 |---|------|
 | G-1 | `stream_idx` は C2 の専権事項。L2/V2 が付与しない |
 | G-2 | `POST /events` は正規経路ではない。正規は Redis Streams XADD のみ |
-| G-3 | `seq` を全体ソートキーに使わない。全体順序は `stream_idx` |
+| G-3 | `seq` を全体ソートキーに使わない。配信（`stream_id`）の中の順序は `stream_idx` |
 
-## ローカル起動順序
+## まだ無いもの（これから作る）
 
-```
-1. Redis       ← docker compose up -d（aibyss-workspace）
-2. VOICEVOX    ← docker run -p 50021:50021 voicevox/voicevox_engine:latest
-3. C2          ← uvicorn coral_chronicle.main:app --port 8100
-4. V2          ← pnpm dev
-5. L2          ← uv run python -m lab_lounge.emitter "テキスト"
-```
+- YouTube のコメントを取り込んで見張る仕組み（V2）。今は、ルカがコメントを読み上げて AITuber に伝える
+- ゲームの画面を AITuber が見る仕組み。今は、ルカが言葉で説明する
+- 記録から要約やメモを自動で作る仕組み（C2）
+
+## ソースコードの公開
+
+ソースコードは GitHub の think-ai-lab（https://github.com/think-ai-lab）で公開している。コードのライセンスは Apache License 2.0。キャラクターの設定、名称、画像、声の設定は、参考として見られるようにしているだけで、再利用は許可していない。API キーなどの秘密の値は公開していない。
+
+## 起動のしかた
+
+`aibyss-workspace` の `scripts\aibyss.ps1 start` で、Redis、VOICEVOX、C2、V2 をまとめて起動する。声のサーバー（Irodori-TTS）は `-Irodori` を付ける。会話の本体（L2）は、そのあとに起動する。

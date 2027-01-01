@@ -80,7 +80,7 @@ flowchart LR
 
 ## 港の制御卓（起動・状態確認・点検）
 
-Suite の起動と点検は `scripts/` のコマンドで行います。`start`, `stop`, スモークテスト, `check-all` は、成否を**終了コード**で返します。緑の表示を信じて配信に入り、無音で初めて気づく、という事故を防ぐためです。`status` と `observe` は表示だけで、成否を終了コードでは返しません（いつも `exit 0`）。
+Suite の起動と点検は `scripts/` のコマンドで行います。`start`, `stop`, `observe`, スモークテスト, `check-all` は、成否を**終了コード**で返します。緑の表示を信じて配信に入り、無音で初めて気づく、という事故を防ぐためです。`observe` は、LangSmith の記録を取れなかったときに `exit 1` で終わります（root run を取れなければレポートを書かず、子の run だけ取れなければ、欠けていると書いたレポートを残します）。`status` は表示だけで、成否を終了コードでは返しません（いつも `exit 0`）。
 
 ### 前提
 
@@ -364,7 +364,8 @@ pwsh -File .\scripts\tests\run-all.ps1
 | `aibyss stop` で「待ち受けているプロセスを見つけられません」 | ポートは開いているのに持ち主が分からない。タスク マネージャーなどで止めてから流し直す |
 | `aibyss stop` で「Suite のサービスではないので止めません」 | そのポートを別のプログラムが使っている。名前と PID を見て、そのプログラムを止めるか、Suite のポートを変える（`C2_API_PORT`, `V2_HUD_PORT`）。Suite のサービスなのに出るときは、管理者の窓で動かしていてコマンドラインを読めない。その窓で止める |
 | `aibyss stop` で `[FAIL] 設定の外のサービス` | 設定を書き換える前に起動したサービスなどが残っていて止められないか、プロセスの一覧（`Win32_Process`）を読めない。タスク マネージャーなどで確かめて止めてから流し直す |
-| `[FAIL] C2` で `.env.dev` がない | `cp .env.dev.example .env.dev`（V2 は `cp .env.example .env.dev` して `REDIS_STREAM_KEY` を変更） |
+| `[FAIL] C2` / `[FAIL] V2` で `.env.dev` がない | そのリポジトリで `cp .env.dev.example .env.dev` |
+| V2 の窓に `.env を本番設定に修正してください` | 本番で読む V2 の `.env` の `REDIS_STREAM_KEY` が `aibyss:events-dev` になっている。`aibyss:events` に直し、開発の値は `.env.dev` に書く |
 | `[FAIL] C2` / `[FAIL] V2` で「`REDIS_STREAM_KEY` が未設定です」「空です」「本番の `aibyss:events` です」「dev の `aibyss:events-dev` です」 | そのモードの run スクリプトも起動しない値が設定に書いてある。添えられた案内のとおりに dev は `.env.dev`、prod は `.env` を直す |
 | `/health` が `disabled` | そのサービスの `.env` の `REDIS_URL` が空で、イベントを受け取っていない |
 | `[FAIL] VOICEVOX` で版が違う | `docker rm -f aibyss-voicevox` で古いコンテナを消してから流し直す |
@@ -380,17 +381,16 @@ pwsh -File .\scripts\tests\run-all.ps1
 
 ## ローカル実行の流れ
 
-> **本番のデータがある機械では流さないでください。** Step 1 と Step 6 の手順は `aibyss:events` と `c2.db` に残ります（正史は追記のみで、戻しにくいです）。1 往復の確認は、既定で dev へ流す `scripts/smoke-real-e2e.ps1` を使います。
+> Step 1 と Step 6 の例は、開発の向き先（`aibyss:events-dev`、C2 は 8101 と `c2-dev.db`）を使います。本番の正史（追記のみで、戻しにくい記録）には残りません。1 往復の確認だけなら `scripts/smoke-real-e2e.ps1` が手早いです（既定はダミーの応答で、LLM の料金はかかりません）。
 
 Walking Skeleton の実装状況に合わせて段階的に整備しています。  
 各 Step の詳細と決定事項は [`docs/plan/walking-skeleton.md`](docs/plan/walking-skeleton.md) を参照してください。
 
 ### Step 1 — インフラ起動（Redis Streams のみ）
 
-> **現在の状態** (2026-05-25):
-> Walking Skeleton (Step 1-6) + Real E2E (Phase 1-5) + Grounded E2E v1 (RAG) + **Axis A〜D** (マルチキャラクター / 配信演出 / 意味検索・会話メモリ / Agent 自律化) + **Phase 0.5 系列** (挙手制自発介入・CharacterStatusManager・bubble 3 系統分離・SSE→WebSocket 移行・実走品質改善) まで実装済み。
-> Redis / C2 / L2 / V2 すべてローカルで起動でき、L2 が C2 の意味検索 (sqlite-vec + Voyage AI) を使った RAG 応答を返し、V2 が OBS overlay に字幕・吹き出し・キャラ状態を WebSocket で配信する。
-> テスト: L2 **1082 passed** / C2 **121 passed** / V2 **101 passed**。
+> **いま動くもの**: Redis / C2 / V2 / L2 を、どれも手元の PC で起動できます。L2 は、複数のキャラクターが声の呼びかけに答え、
+> 記憶（C2 の記録の意味検索）と Web を自分で調べ、手を挙げて話に加わります。V2 は、字幕・吹き出し・キャラクターの状態を
+> OBS のブラウザソースへ WebSocket で送ります。
 
 #### 前提
 
@@ -421,16 +421,18 @@ cp .env.example .env
 docker compose up -d
 ```
 
+Redis の版は `docker-compose.yml` で 7.4.12 に固定しています。Redis 7.4 のライセンスは RSALv2 / SSPLv1 で、OSI の認めるオープンソースではありません。手元で動かす分には制限にあたりませんが、組みこんで配るときは条件を確かめてください。
+
 #### 3. Redis の疎通を確認する
 
 ```bash
 # PONG が返れば成功
 docker compose exec redis redis-cli ping
 
-# ストリームに手動でテストメッセージを送る（任意）
-docker compose exec redis redis-cli XADD aibyss:events '*' test ping
+# 開発のストリームに手動でテストメッセージを送る（任意）
+docker compose exec redis redis-cli XADD aibyss:events-dev '*' test ping
 # 読み取り確認
-docker compose exec redis redis-cli XRANGE aibyss:events - +
+docker compose exec redis redis-cli XRANGE aibyss:events-dev - +
 ```
 
 #### 4. 停止・データ削除
@@ -456,10 +458,13 @@ docker compose down -v
 
 ### Step 6 — 全体スモークテスト
 
-受け入れ条件 A〜G をすべて手元で通す手順。
+受け入れ条件 A〜G をすべて手元で通す手順。開発の設定（ストリーム `aibyss:events-dev`、C2 はポート 8101）で流すので、本番の記録には残りません。
 
-> **前提**: 各リポジトリでそれぞれ `.env.example` を `.env` にコピー済みであること。  
-> 既定値のままで動作するため、Redis をローカル既定ポートで使う場合は編集不要。
+> **前提**:
+> - C2 と V2 のリポジトリで、`.env.example` を `.env` に、`.env.dev.example` を `.env.dev` にコピー済み
+> - L2 は `.env.example` を `.env` にコピーし、`uv sync --frozen --all-extras` を済ませている
+> - V2 は、`pnpm install` を済ませている
+> - L2 の `L2_USE_REAL_LLM` などが `false`（雛形の値）なら、ダミー応答になり、LLM の料金はかかりません（C2 に Voyage AI の鍵を書いていると、文の埋め込みの分だけかかります）
 
 #### 起動順序（必ず順番通りに）
 
@@ -482,27 +487,31 @@ docker compose exec redis redis-cli ping   # -> PONG
 
 ```powershell
 cd aibyss-coral-chronicle
-uv run uvicorn coral_chronicle.main:app --host 127.0.0.1 --port 8100
+.\scripts\run_dev.ps1
 ```
 
-成功ログ: `Consumer Group 'cg-c2' を確認/作成しました`
+成功ログ: `Consumer Group 作成: stream=aibyss:events-dev group=cg-c2-dev`（2 回目からは `Consumer Group 既存のためスキップ: ...`）
 
 #### 3. V2 を起動する（別ターミナル）
 
 ```powershell
 cd aibyss-nautilus-v2
-pnpm dev
+.\scripts\run_dev.ps1
 ```
 
-成功ログ: `[v2] HUD サーバ起動: http://localhost:3200`  
-成功ログ: `[v2] Redis 接続完了: redis://localhost:6379`
+成功ログ: `[v2] HUD サーバ起動: http://127.0.0.1:3200`  
+成功ログ: `[v2] Redis 接続完了: redis://127.0.0.1:6379`
 
-ブラウザで `http://localhost:3200` を開いておく（字幕エリアが白枠で表示されれば待機中）。
+ブラウザで `http://127.0.0.1:3200` を開いておく（字幕エリアが白枠で表示されれば待機中）。
 
 #### 4. L2 エミッタを実行する（別ターミナル）
 
+エミッタは L2 の `.env`（本番の値）を読むので、この窓の環境変数で開発の向き先にします（`.env` より優先されます）。
+
 ```powershell
 cd aibyss-lab-lounge
+$env:REDIS_STREAM_KEY = "aibyss:events-dev"
+$env:L2_C2_URL = "http://127.0.0.1:8101"
 uv run python -m lab_lounge.emitter "今日の天気を教えて"
 ```
 
@@ -514,32 +523,34 @@ uv run python -m lab_lounge.emitter "今日の天気を教えて"
 # stream_id を変数に代入（エミッタ出力からコピー）
 $sid = "ここに stream_id を貼り付け"
 
-# A/B/C/D: タイムライン 4 件確認
-Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+# A/B/C/D: タイムラインを確認
+Invoke-RestMethod "http://127.0.0.1:8101/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
 
 # E: V2 HUD 字幕表示 → ブラウザで確認済みであればOK
 
 # F: 重複排除（期待: 1回目 201、2回目 409）
 $body = '{"ver":"0.1","event_id":"fffffff0-0000-4000-8000-000000000001","ts":"2026-01-01T00:00:00.000Z","stream_id":"dup-test","session_id":"s1","trace_id":"00000000000000000000000000000001","type":"utterance.final","source":"lab-lounge","payload":{"text":"dup"}}'
-Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8101/events" -ContentType "application/json" -Body $body
 # -> inserted: True  (201)
-Invoke-RestMethod -Method Post -Uri "http://localhost:8100/events" -ContentType "application/json" -Body $body
-# -> 409 エラーが出れば OK
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8101/events" -ContentType "application/json" -Body $body
+# -> 409 エラーが出れば OK（前に流したことがあれば、1 回目も 409）
 
 # G: 再起動耐性（C2 を Ctrl+C → 再起動後に timeline が残ることを確認）
 # C2 再起動後に再度:
-Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
+Invoke-RestMethod "http://127.0.0.1:8101/timeline?stream_id=$sid" | ConvertTo-Json -Depth 5
 ```
 
 #### 成功判定
 
+件数は、吹き出し（`bubble.update`）とその字幕の分だけ多くなるので、全体の数は見ません。
+
 | # | コマンド | 期待される結果 |
 |---|---------|-------------|
-| A | `GET /timeline?stream_id=$sid` | `total: 4`、type: utterance.final / llm.final / tts.done / hud.caption |
-| B | 同上 | `stream_idx`: 0, 1, 2, 3（欠番なし） |
-| C | 同上 | source: lab-lounge × 3、nautilus-v2 × 1（hud.caption） |
+| A | `GET /timeline?stream_id=$sid` | `utterance.final` / `llm.final` / `tts.done` が各 1 件。`links` に `tts.done` を持つ `hud.caption` が 1 件 |
+| B | 同上 | `stream_idx` が 0 からの連番（欠番なし） |
+| C | 同上 | source: `hud.caption` は nautilus-v2、ほかは lab-lounge |
 | D | 同上 | `ver: "0.1"`、`event_id` が UUID 形式、全必須フィールドあり |
-| E | ブラウザ `http://localhost:3200` | 字幕エリアに LLM ダミー応答テキストが表示される |
+| E | ブラウザ `http://127.0.0.1:3200` | 字幕エリアに LLM ダミー応答テキストが表示される |
 | F | 同一 `event_id` を 2 回 POST | 1 回目 `201`、2 回目 `409` |
 | G | C2 再起動後に `GET /timeline` | データが保持されている |
 
@@ -547,10 +558,10 @@ Invoke-RestMethod "http://localhost:8100/timeline?stream_id=$sid" | ConvertTo-Js
 
 | サービス | 成功ログ |
 |---------|---------|
-| C2 | `appended event_id=<uuid> stream_idx=<n>` が 4 行出る |
-| V2 | `[v2]` ログが tts.done を受信し hud.caption を publish したことを示す |
-| V2 | ブラウザのイベントログ欄に `hud.caption` が 1 件追記される |
-| Redis | `docker compose exec redis redis-cli XLEN aibyss:events` が `4` 以上 |
+| L2 | `published: type=... event_id=...` が `utterance.final` / `llm.final` / `tts.done` の 3 行出る |
+| C2 | `appended: event_id=<uuid> type=<type> stream_id=<sid> stream_idx=<n>` がイベントごとに出る |
+| V2 | ブラウザのイベントログ欄に `hud.caption` が追記される（字幕を作ったことのログは出ない） |
+| Redis | `docker compose exec redis redis-cli XLEN aibyss:events-dev` が増えている |
 
 ### テスト方針（暫定）
 

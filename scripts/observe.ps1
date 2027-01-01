@@ -10,6 +10,8 @@
 #   .\observe.ps1                          # dev モード, 直近 30 分
 #   .\observe.ps1 -Mode prod -Since 2h     # prod モード, 直近 2 時間
 #   .\observe.ps1 -Output reports\my.md    # 出力先指定
+#
+# 終了コード: observe.py の終了コードをそのまま返す（1 = LangSmith の記録を取れなかった）。
 # ──────────────────────────────────────────────────────────────
 
 param(
@@ -51,6 +53,9 @@ Write-Host ""
 Push-Location $L2Dir
 try {
     uv run --extra obs python $ObservePy @pyArgs
+    $exitCode = $LASTEXITCODE
 } finally {
     Pop-Location
 }
+# WHY: これがないと observe.py が失敗してもこのスクリプトは exit 0 で終わり、呼び出し元から失敗が見えない。
+exit $exitCode

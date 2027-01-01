@@ -108,4 +108,22 @@ Invoke-TestCase "fake-server-bodies-advance-per-call" {
     Assert-Equal 3 $route["Calls"]
 }
 
+Invoke-TestCase "free-ports-stay-out-of-the-range-the-os-hands-out" {
+    # OS が配る範囲（既定で 49152 以降）の番号は、偽のサーバが開く前に、ほかのプログラムの接続に取られることがある。
+    $ports = @(1..60 | ForEach-Object { Get-FreeTcpPort })
+    Assert-Equal 60 @($ports | Sort-Object -Unique).Count "同じ番号を 2 回返さない"
+    Assert-Equal 0 @($ports | Where-Object { $_ -lt 40000 -or $_ -gt 46999 }).Count ($ports -join " ")
+}
+
+Invoke-TestCase "free-port-skips-the-ones-in-use" {
+    # 次に返すはずの番号を、偽の HTTP サーバと TCP のリスナーで先に使っておく。
+    $next = Get-FreeTcpPort
+    $server = Start-FakeHttpServer -Routes @{} -Port $next
+    $null = Start-FakeTcpListener -Port (Get-FreeTcpPort) -Address "127.0.0.2"
+    $used = $script:NextTestPort
+    $script:NextTestPort = $next
+    $port = Get-FreeTcpPort
+    Assert-Equal $used $port "使用中の $($server.Port) とその次を飛ばす"
+}
+
 Complete-TestFile -ResultPath $ResultPath

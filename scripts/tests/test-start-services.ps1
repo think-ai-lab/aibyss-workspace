@@ -33,7 +33,7 @@ function New-StartFixture {
 
     .PARAMETER PortsInEnvFiles
         C2 と V2 のポートを overrides の ports ではなく .env に書く（C2 は .env が prod、.env.dev が dev）。
-        どれも OS に選ばせた高位ポート。既定のポートも default_ports で高位へ差し替えるので、
+        どれも空きを確かめた高位ポート。既定のポートも default_ports で高位へ差し替えるので、
         .env を読む処理が壊れても実ポートへは行かない。
 
     .OUTPUTS

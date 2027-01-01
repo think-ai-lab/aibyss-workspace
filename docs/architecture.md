@@ -3,6 +3,7 @@
 > v0.2 (2026-05-25) — Walking Skeleton 〜 Axis A〜D 〜 Phase 0.5 系列の実装状況に合わせて更新。
 > 2026-11-20: 失敗の知らせ `system.degraded` と、V2 が `/status` へ配る `hud.degraded` をイベントの表へ追記。
 > 2026-12-25: `system.degraded` に声の道の不調の 3 種（`voice_*`）を追記。この 3 種は、当たるキャラの status の吹き出しにも出す。
+> 2026-12-31: L2 の声の一覧に irodori-TTS を足し、ツールの書き方をいまの形に直した。
 > 全体像の編集可能な図: [`diagrams/aibyss-suite-integration.drawio`](diagrams/aibyss-suite-integration.drawio) ・
 > 一発話のイベントライフサイクル: [`diagrams/event-lifecycle.drawio`](diagrams/event-lifecycle.drawio)
 
@@ -19,7 +20,7 @@ A.I.byss Suite は、音声対話型 AI（AITuber 配信）のためのツール
 
 ```mermaid
 flowchart TD
-    U["User（発話 / テキスト）"] --> L2["Lab Lounge (L2)<br/>STT → ルーティング → LLM → TTS<br/>挙手/Dispatcher・MCPツール・CharacterStatusManager"]
+    U["User（発話 / テキスト）"] --> L2["Lab Lounge (L2)<br/>STT → ルーティング → LLM → TTS<br/>挙手/Dispatcher・ツール・CharacterStatusManager"]
     L2 -->|OBS WebSocket（pose/emotion）| OBS["OBS Studio（立ち絵）"]
     L2 -->|XADD events| BUS["Event Bus — Redis Streams<br/>aibyss:events"]
     L2 -.->|HTTP GET /retrieve（RAG 参照）| C2
@@ -35,7 +36,7 @@ flowchart TD
 
 | 識別子 | リポジトリ | 主な責務 |
 |--------|-----------|---------|
-| **L2** | `aibyss-lab-lounge` | 音声/テキスト入力・STT・キャラクター ルーティング・LLM 推論（OpenAI/Gemini/Anthropic）・TTS 合成（VOICEVOX/VOICEPEAK/Edge）・MCP ツール（Agent モード）・挙手制自発介入（Dispatcher）・CharacterStatusManager・OBS 立ち絵連携・イベント発行（runtime 中心） |
+| **L2** | `aibyss-lab-lounge` | 音声/テキスト入力・STT・キャラクター ルーティング・LLM 推論（OpenAI/Gemini/Anthropic）・TTS 合成（irodori-TTS/VOICEVOX/VOICEPEAK/Edge）・ツール（記憶の検索、Web 検索、ほかのキャラへの相談）・挙手制自発介入（Dispatcher）・CharacterStatusManager・OBS 立ち絵連携・イベント発行（runtime 中心） |
 | **C2** | `aibyss-coral-chronicle` | Event ingest・append-only RAW 永続化（正史 / `stream_idx` 採番）・意味検索（sqlite-vec + Voyage AI）・Embedding Deriver・`/timeline`・`/retrieve`・`/retrieve/recent`（L2 への RAG 提供） |
 | **V2** | `aibyss-nautilus-v2` | Event Bus 購読・`tts.done` から `hud.caption` 生成・OBS overlay（字幕 / 吹き出し / キャラ状態）への WebSocket broadcast・`system.degraded` を `/status` の劣化の帯へ（`hud.degraded`）。【将来構想】コメント潮流分析・モデレーション |
 
